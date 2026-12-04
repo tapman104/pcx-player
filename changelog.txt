@@ -607,3 +607,11 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 - Increase AppLogViewerScreen poll interval from 1s to 5s
 
 *fix(player): close only on real end-of-file, not every file-end event
+
+
+
+
+**04.12.2026
+
+*ui: make track sheets responsive bottom sheets on narrow screens and compact library filter sheet
+
