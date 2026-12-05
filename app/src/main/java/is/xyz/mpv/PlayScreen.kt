@@ -120,6 +120,7 @@ fun PlayScreen(
     var indicator by remember { mutableStateOf<GestureIndicator?>(null) }
     val isLongPressActive = remember { mutableStateOf(false) }
     var doubleTapAccumulatedDelta by remember { mutableStateOf(0.0) }
+    var doubleTapStartSec by remember { mutableStateOf(0.0) }
     var seekStartSec by remember { mutableStateOf(0.0) }
     var seekAccumulatedDelta by remember { mutableStateOf(0.0) }
     val coroutineScope = rememberCoroutineScope()
@@ -248,27 +249,46 @@ fun PlayScreen(
                     onSeekBy = if (isLocked) { _, _ -> } else { delta, source ->
                         when (source) {
                             SeekSource.DOUBLE_TAP -> {
-                                val isCurrentDoubleTap = indicator is GestureIndicator.Seek &&
-                                    (indicator as GestureIndicator.Seek).source == SeekSource.DOUBLE_TAP
+                                val currentIndicator = indicator
+                                val isCurrentDoubleTap = currentIndicator is GestureIndicator.Seek &&
+                                    currentIndicator.source == SeekSource.DOUBLE_TAP
                                 val isSameDirection = isCurrentDoubleTap && (
                                     (delta > 0 && doubleTapAccumulatedDelta > 0) ||
                                     (delta < 0 && doubleTapAccumulatedDelta < 0)
                                 )
 
-                                if (isSameDirection) {
-                                    doubleTapAccumulatedDelta += delta
-                                } else {
-                                    doubleTapAccumulatedDelta = delta
+                                val anchorSec = when {
+                                    isSameDirection -> doubleTapStartSec
+                                    isCurrentDoubleTap -> (currentIndicator as GestureIndicator.Seek).targetPositionSec
+                                    else -> viewModel.playbackProgress.value.positionSec
                                 }
+                                doubleTapStartSec = anchorSec
 
-                                val currentPos = viewModel.playbackProgress.value.positionSec
-                                val target = (currentPos + delta).coerceIn(0.0, viewModel.playbackProgress.value.durationSec)
-                                indicator = GestureIndicator.Seek(
-                                    deltaSec = doubleTapAccumulatedDelta,
-                                    targetPositionSec = target,
-                                    source = SeekSource.DOUBLE_TAP
-                                )
-                                viewModel.seekBy(delta)
+                                val nextAccumulated = if (isSameDirection) {
+                                    doubleTapAccumulatedDelta + delta
+                                } else {
+                                    delta
+                                }
+                                val durationSec = viewModel.playbackProgress.value.durationSec
+                                val rawTarget = anchorSec + nextAccumulated
+                                val target = if (durationSec > 0.0) {
+                                    rawTarget.coerceIn(0.0, durationSec)
+                                } else {
+                                    rawTarget.coerceAtLeast(0.0)
+                                }
+                                val effectiveDelta = target - anchorSec
+                                doubleTapAccumulatedDelta = effectiveDelta
+
+                                if (effectiveDelta != 0.0) {
+                                    indicator = GestureIndicator.Seek(
+                                        deltaSec = effectiveDelta,
+                                        targetPositionSec = target,
+                                        source = SeekSource.DOUBLE_TAP
+                                    )
+                                } else {
+                                    indicator = null
+                                }
+                                viewModel.seekTo(target)
                             }
                             SeekSource.SWIPE -> {
                                 doubleTapAccumulatedDelta = 0.0

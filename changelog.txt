@@ -615,3 +615,6 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 
 *ui: make track sheets responsive bottom sheets on narrow screens and compact library filter sheet
 
+**05.12.2026
+
+*Improve player lifecycle handling and expand unit tests 

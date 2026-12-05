@@ -33,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -136,7 +137,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (viewModel.uiState.value.isPlaying == true) {
+        // On Android 12+ (API 31+), setAutoEnterEnabled handles entering PiP automatically.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && viewModel.uiState.value.isPlaying == true) {
             enterPipMode()
         }
     }
@@ -164,6 +166,7 @@ class PlayerActivity : ComponentActivity() {
                 Log.w(TAG, "Picture-in-Picture is not supported on this device")
                 return
             }
+            if (isInPictureInPictureMode) return
             val params = buildPipParams(autoEnter = true)
             try {
                 enterPictureInPictureMode(params)
@@ -239,13 +242,25 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(viewModel.uiState, viewModel.orientationState) { ui, orientation ->
-                    ui.isPlaying to (orientation.videoWidth to orientation.videoHeight)
-                }.collect {
+                    PipParamsKey(
+                        isPlaying = ui.isPlaying == true,
+                        videoWidth = orientation.videoWidth,
+                        videoHeight = orientation.videoHeight,
+                        videoRotationDegrees = orientation.videoRotationDegrees,
+                    )
+                }.distinctUntilChanged().collect {
                     updatePipParams()
                 }
             }
         }
     }
+
+    private data class PipParamsKey(
+        val isPlaying: Boolean,
+        val videoWidth: Int,
+        val videoHeight: Int,
+        val videoRotationDegrees: Int,
+    )
 
     private fun collectPlaybackEnded() {
         lifecycleScope.launch {

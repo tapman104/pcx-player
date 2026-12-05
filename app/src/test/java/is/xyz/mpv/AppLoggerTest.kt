@@ -16,37 +16,41 @@ class AppLoggerTest {
     }
 
     @Test
-    fun testLogMpvFiltersDebugVerboseTraceAndKeepsInfoWarnError() {
-        // Verbose, debug, and trace logs should be skipped
-        AppLogger.logMpv("vo/gpu", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_V, "verbose log")
+    fun testLogMpvFiltersDebugAndTraceAndKeepsVerboseInfoWarnError() {
+        // Debug and trace logs should be skipped (debug builds include MPV_LOG_LEVEL_V)
         AppLogger.logMpv("vo/gpu", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_DEBUG, "debug log")
         AppLogger.logMpv("vo/gpu", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_TRACE, "trace log")
 
-        assertTrue("Verbose, debug, and trace logs should not be stored", AppLogger.getLogs().isEmpty())
+        assertTrue("Debug and trace logs should not be stored", AppLogger.getLogs().isEmpty())
 
-        // Info, warn, error, and fatal logs should be stored
+        // Verbose, info, warn, error, and fatal logs should be stored in debug builds
+        AppLogger.logMpv("vo/gpu", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_V, "verbose log")
         AppLogger.logMpv("cplayer", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_INFO, "info log")
         AppLogger.logMpv("cplayer", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_WARN, "warn log")
         AppLogger.logMpv("cplayer", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_ERROR, "error log")
         AppLogger.logMpv("cplayer", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_FATAL, "fatal log")
 
         val logs = AppLogger.getLogs()
-        assertEquals(4, logs.size)
-        assertEquals(LogSeverity.INFO, logs[0].severity)
-        assertEquals("mpv:cplayer", logs[0].tag)
-        assertEquals("info log", logs[0].message)
+        assertEquals(5, logs.size)
+        assertEquals(LogSeverity.DEBUG, logs[0].severity)
+        assertEquals("mpv:vo/gpu", logs[0].tag)
+        assertEquals("verbose log", logs[0].message)
 
-        assertEquals(LogSeverity.WARN, logs[1].severity)
+        assertEquals(LogSeverity.INFO, logs[1].severity)
         assertEquals("mpv:cplayer", logs[1].tag)
-        assertEquals("warn log", logs[1].message)
+        assertEquals("info log", logs[1].message)
 
-        assertEquals(LogSeverity.ERROR, logs[2].severity)
+        assertEquals(LogSeverity.WARN, logs[2].severity)
         assertEquals("mpv:cplayer", logs[2].tag)
-        assertEquals("error log", logs[2].message)
+        assertEquals("warn log", logs[2].message)
 
         assertEquals(LogSeverity.ERROR, logs[3].severity)
         assertEquals("mpv:cplayer", logs[3].tag)
-        assertEquals("fatal log", logs[3].message)
+        assertEquals("error log", logs[3].message)
+
+        assertEquals(LogSeverity.ERROR, logs[4].severity)
+        assertEquals("mpv:cplayer", logs[4].tag)
+        assertEquals("fatal log", logs[4].message)
     }
 
     @Test

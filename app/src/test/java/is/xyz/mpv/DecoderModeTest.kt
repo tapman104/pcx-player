@@ -37,49 +37,43 @@ class DecoderModeTest {
         MPVLib.setPropertyStringCalls.clear()
         val context = createTestContext()
         val repo = UserPreferencesRepository(context)
-        repo.setDecoderMode(DecoderMode.AUTO)
+        repo.setDecoderMode(DecoderMode.HW_PLUS)
     }
 
     @Test
     fun testDecoderDisplayNames() {
-        assertEquals("Auto", DecoderMode.AUTO.displayName)
-        assertEquals("HW", DecoderMode.HARDWARE.displayName)
-        assertEquals("HW+", DecoderMode.HARDWARE_COPY.displayName)
-        assertEquals("SW", DecoderMode.SOFTWARE.displayName)
+        assertEquals("HW+", DecoderMode.HW_PLUS.displayName)
+        assertEquals("HW", DecoderMode.HW.displayName)
+        assertEquals("SW", DecoderMode.SW.displayName)
     }
 
     @Test
     fun testEachModeMapsToCorrectMpvOption() {
-        assertEquals("auto-safe", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.AUTO))
-        assertEquals("mediacodec", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.HARDWARE))
-        assertEquals("mediacodec-copy", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.HARDWARE_COPY))
-        assertEquals("no", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.SOFTWARE))
+        assertEquals("mediacodec", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.HW_PLUS))
+        assertEquals("mediacodec-copy", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.HW))
+        assertEquals("no", MpvOptionsConfigurator.hwdecOptionValue(DecoderMode.SW))
     }
 
     @Test
-    fun testAllFourModesSavedAndRestored() = runBlocking {
+    fun testAllThreeModesSavedAndRestored() = runBlocking {
         val context = createTestContext()
         val repo = UserPreferencesRepository(context)
 
-        // Reset and verify AUTO
-        repo.setDecoderMode(DecoderMode.AUTO)
-        assertEquals(DecoderMode.AUTO, repo.decoderMode.first { it == DecoderMode.AUTO })
+        // Reset and verify HW_PLUS
+        repo.setDecoderMode(DecoderMode.HW_PLUS)
+        assertEquals(DecoderMode.HW_PLUS, repo.decoderMode.first { it == DecoderMode.HW_PLUS })
 
-        // Save and restore HARDWARE
-        repo.setDecoderMode(DecoderMode.HARDWARE)
-        assertEquals(DecoderMode.HARDWARE, repo.decoderMode.first { it == DecoderMode.HARDWARE })
+        // Save and restore HW
+        repo.setDecoderMode(DecoderMode.HW)
+        assertEquals(DecoderMode.HW, repo.decoderMode.first { it == DecoderMode.HW })
 
-        // Save and restore HARDWARE_COPY (HW+)
-        repo.setDecoderMode(DecoderMode.HARDWARE_COPY)
-        assertEquals(DecoderMode.HARDWARE_COPY, repo.decoderMode.first { it == DecoderMode.HARDWARE_COPY })
+        // Save and restore SW
+        repo.setDecoderMode(DecoderMode.SW)
+        assertEquals(DecoderMode.SW, repo.decoderMode.first { it == DecoderMode.SW })
 
-        // Save and restore SOFTWARE
-        repo.setDecoderMode(DecoderMode.SOFTWARE)
-        assertEquals(DecoderMode.SOFTWARE, repo.decoderMode.first { it == DecoderMode.SOFTWARE })
-
-        // Save and restore AUTO
-        repo.setDecoderMode(DecoderMode.AUTO)
-        assertEquals(DecoderMode.AUTO, repo.decoderMode.first { it == DecoderMode.AUTO })
+        // Save and restore HW_PLUS
+        repo.setDecoderMode(DecoderMode.HW_PLUS)
+        assertEquals(DecoderMode.HW_PLUS, repo.decoderMode.first { it == DecoderMode.HW_PLUS })
     }
 
     @Test
@@ -107,7 +101,7 @@ class DecoderModeTest {
         engine.initialize(
             configDir = "/tmp/config",
             cacheDir = "/tmp/cache",
-            options = MpvOptions(hardwareDecoding = DecoderMode.AUTO),
+            options = MpvOptions(hardwareDecoding = DecoderMode.HW_PLUS),
         )
 
         assertEquals(EngineStatus.Ready, engine.status.value)
@@ -139,8 +133,8 @@ class DecoderModeTest {
         val context = createTestContext()
         val repo = UserPreferencesRepository(context)
 
-        // 1. User selects HW+ in main settings
-        repo.setDecoderMode(DecoderMode.HARDWARE_COPY)
+        // 1. User selects HW in main settings
+        repo.setDecoderMode(DecoderMode.HW)
 
         val testScope = CoroutineScope(Dispatchers.Unconfined)
         val viewModel = PlayerViewModel(context, coroutineScope = testScope, preferencesRepository = repo)
@@ -150,25 +144,25 @@ class DecoderModeTest {
 
         try {
             waitUntil { viewModel.engine.status.value is EngineStatus.Ready }
-            waitUntil { viewModel.decoderMode.value == DecoderMode.HARDWARE_COPY }
+            waitUntil { viewModel.decoderMode.value == DecoderMode.HW }
             waitUntil { MPVLib.setPropertiesString["hwdec"] == "mediacodec-copy" }
-            assertEquals(DecoderMode.HARDWARE_COPY, viewModel.decoderMode.value)
+            assertEquals(DecoderMode.HW, viewModel.decoderMode.value)
             assertEquals("mediacodec-copy", MPVLib.setPropertiesString["hwdec"])
 
-            // 2. User changes to HW in player menu (MoreOptionsSheet)
-            viewModel.setDecoderMode(DecoderMode.HARDWARE)
+            // 2. User changes to HW+ in player menu (MoreOptionsSheet)
+            viewModel.setDecoderMode(DecoderMode.HW_PLUS)
 
-            // Single source of truth: repository and viewModel both update to HARDWARE
-            waitUntil { repo.decoderMode.first() == DecoderMode.HARDWARE }
-            waitUntil { viewModel.decoderMode.value == DecoderMode.HARDWARE }
+            // Single source of truth: repository and viewModel both update to HW_PLUS
+            waitUntil { repo.decoderMode.first() == DecoderMode.HW_PLUS }
+            waitUntil { viewModel.decoderMode.value == DecoderMode.HW_PLUS }
             waitUntil { MPVLib.setPropertiesString["hwdec"] == "mediacodec" }
             // Engine runtime property was updated on the fly
             assertEquals("mediacodec", MPVLib.setPropertiesString["hwdec"])
 
             // 3. User changes to SW in player menu
-            viewModel.setDecoderMode(DecoderMode.SOFTWARE)
-            waitUntil { repo.decoderMode.first() == DecoderMode.SOFTWARE }
-            waitUntil { viewModel.decoderMode.value == DecoderMode.SOFTWARE }
+            viewModel.setDecoderMode(DecoderMode.SW)
+            waitUntil { repo.decoderMode.first() == DecoderMode.SW }
+            waitUntil { viewModel.decoderMode.value == DecoderMode.SW }
             waitUntil { MPVLib.setPropertiesString["hwdec"] == "no" }
             assertEquals("no", MPVLib.setPropertiesString["hwdec"])
         } finally {

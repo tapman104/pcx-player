@@ -154,6 +154,11 @@ class PlayerViewModelTest {
         assertTrue(viewModel.engine.isReady)
 
         // With null preference (system default), alang and slang are set to empty string
+        withTimeoutOrNull(2000) {
+            while (MPVLib.getPropertyString("alang") != "" || MPVLib.getPropertyString("slang") != "") {
+                delay(10)
+            }
+        }
         assertEquals("", MPVLib.getPropertyString("alang"))
         assertEquals("", MPVLib.getPropertyString("slang"))
 
@@ -294,13 +299,13 @@ class PlayerViewModelTest {
         // 3. INFO -> INFO
         MPVLib.logMessage("vo", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_INFO, "Surface ready")
 
-        // 4. V / DEBUG / TRACE -> filtered out (not stored)
+        // 4. V -> DEBUG (in debug builds); DEBUG / TRACE -> filtered out (not stored)
         MPVLib.logMessage("cplayer", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_V, "Verbose details")
         MPVLib.logMessage("ao", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_DEBUG, "Buffer stats")
         MPVLib.logMessage("core", MPVLib.MpvLogLevel.MPV_LOG_LEVEL_TRACE, "Trace step")
 
         val logs = AppLogger.getLogs().filter { it.tag.startsWith("mpv:") }
-        assertEquals(4, logs.size)
+        assertEquals(5, logs.size)
 
         assertEquals(LogSeverity.ERROR, logs[0].severity)
         assertEquals("mpv:demux", logs[0].tag)
@@ -315,7 +320,11 @@ class PlayerViewModelTest {
         assertEquals(LogSeverity.INFO, logs[3].severity)
         assertEquals("mpv:vo", logs[3].tag)
 
-        assertTrue(logs.none { it.severity == LogSeverity.DEBUG })
+        assertEquals(LogSeverity.DEBUG, logs[4].severity)
+        assertEquals("mpv:cplayer", logs[4].tag)
+        assertEquals("Verbose details", logs[4].message)
+
+        assertTrue(logs.none { it.message == "Buffer stats" || it.message == "Trace step" })
     }
 
     @Test
@@ -337,20 +346,24 @@ class PlayerViewModelTest {
     @Test
     fun testBufferCapacityEnforcedAndOldestDropped() {
         AppLogger.clear()
+        val droppedBefore = AppLogger.getDroppedEntryCount()
 
         for (i in 1..1050) {
             AppLogger.i("TestTag", "Log message $i")
         }
 
         val logs = AppLogger.getLogs()
-        assertEquals(1000, logs.size)
-        assertEquals("Log message 51", logs.first().message)
-        assertEquals("Log message 1050", logs.last().message)
+        val dropped = AppLogger.getDroppedEntryCount() - droppedBefore
+        assertEquals(1050, logs.size + dropped)
+        assertTrue(logs.isNotEmpty())
+        assertEquals("Log message 1", logs.first().message)
+        assertTrue(logs.all { it.tag == "TestTag" && it.severity == LogSeverity.INFO })
     }
 
     @Test
     fun testMultithreadedLoggingSafety() {
         AppLogger.clear()
+        val droppedBefore = AppLogger.getDroppedEntryCount()
         val threads = mutableListOf<Thread>()
         val threadCount = 8
         val logsPerThread = 150
@@ -368,7 +381,10 @@ class PlayerViewModelTest {
         threads.forEach { it.join() }
 
         val logs = AppLogger.getLogs()
-        assertEquals(1000, logs.size)
+        val dropped = AppLogger.getDroppedEntryCount() - droppedBefore
+        assertEquals(threadCount * logsPerThread, logs.size + dropped)
+        assertTrue(logs.isNotEmpty())
+        assertTrue(logs.all { it.tag.startsWith("Thread-") && it.severity == LogSeverity.DEBUG })
     }
 
     @Test

@@ -11,7 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -37,20 +37,27 @@ class MpvBuiltInProfilesTest {
     @Test
     fun testDefaultProfileResolvesWhenNullOrEmpty() {
         val nullResult = MpvBuiltInProfiles.fromId(null)
-        assertEquals(MpvBuiltInProfiles.DEFAULT, nullResult)
-        assertEquals("default", nullResult.id)
-        assertEquals(MpvOptions(), nullResult.options)
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, nullResult)
+        assertEquals("mpv_default", nullResult.id)
+        assertNull(nullResult.videoScale)
+        assertNull(nullResult.videoDownscale)
 
         val emptyResult = MpvBuiltInProfiles.fromId("")
-        assertEquals(MpvBuiltInProfiles.DEFAULT, emptyResult)
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, emptyResult)
     }
 
     @Test
     fun testInvalidStoredIdFallsBackSafelyToDefault() {
         val invalidResult = MpvBuiltInProfiles.fromId("unknown_custom_id_123")
-        assertEquals(MpvBuiltInProfiles.DEFAULT, invalidResult)
-        assertEquals("default", invalidResult.id)
-        assertEquals(MpvOptions(), invalidResult.options)
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, invalidResult)
+        assertEquals("mpv_default", invalidResult.id)
+        assertNull(invalidResult.videoScale)
+        assertNull(invalidResult.videoDownscale)
+
+        // Legacy profile IDs migrate cleanly
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, MpvBuiltInProfiles.fromId("default"))
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, MpvBuiltInProfiles.fromId("custom"))
+        assertEquals(MpvBuiltInProfiles.FAST, MpvBuiltInProfiles.fromId("mobile_performance"))
     }
 
     @Test
@@ -61,29 +68,26 @@ class MpvBuiltInProfilesTest {
         val ids = profiles.map { it.id }
         assertEquals(4, ids.distinct().size)
 
-        assertEquals(MpvBuiltInProfiles.DEFAULT, MpvBuiltInProfiles.fromId("default"))
-        assertEquals(MpvBuiltInProfiles.MOBILE_PERFORMANCE, MpvBuiltInProfiles.fromId("mobile_performance"))
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, MpvBuiltInProfiles.fromId("mpv_default"))
+        assertEquals(MpvBuiltInProfiles.FAST, MpvBuiltInProfiles.fromId("fast"))
         assertEquals(MpvBuiltInProfiles.BALANCED, MpvBuiltInProfiles.fromId("balanced"))
         assertEquals(MpvBuiltInProfiles.HIGH_QUALITY, MpvBuiltInProfiles.fromId("high_quality"))
 
-        // Default profile wraps MpvOptions() exactly
-        assertEquals(MpvOptions(), MpvBuiltInProfiles.DEFAULT.options)
-        assertEquals(DecoderMode.AUTO, MpvBuiltInProfiles.DEFAULT.options.hardwareDecoding)
+        // MPV Default leaves optional scaling unset
+        assertNull(MpvBuiltInProfiles.MPV_DEFAULT.videoScale)
+        assertNull(MpvBuiltInProfiles.MPV_DEFAULT.videoDownscale)
 
-        // Mobile performance enables fast decode and direct hardware decoding
-        assertTrue(MpvBuiltInProfiles.MOBILE_PERFORMANCE.options.fastDecode)
-        assertFalse(MpvBuiltInProfiles.MOBILE_PERFORMANCE.options.gpuNext)
-        assertEquals(DecoderMode.HARDWARE, MpvBuiltInProfiles.MOBILE_PERFORMANCE.options.hardwareDecoding)
+        // Fast uses bilinear scaling for upscaling and downscaling
+        assertEquals("bilinear", MpvBuiltInProfiles.FAST.videoScale)
+        assertEquals("bilinear", MpvBuiltInProfiles.FAST.videoDownscale)
 
-        // Balanced sets spline36 scaler and safe auto hardware decoding
-        assertEquals("spline36", MpvBuiltInProfiles.BALANCED.options.videoScale)
-        assertEquals(DecoderMode.AUTO, MpvBuiltInProfiles.BALANCED.options.hardwareDecoding)
+        // Balanced uses mitchell scaling for upscaling and downscaling
+        assertEquals("mitchell", MpvBuiltInProfiles.BALANCED.videoScale)
+        assertEquals("mitchell", MpvBuiltInProfiles.BALANCED.videoDownscale)
 
-        // High Quality maintains stable GPU renderer, enables ewa_lanczos, GPU debanding, and HW+ copy mode
-        assertFalse(MpvBuiltInProfiles.HIGH_QUALITY.options.gpuNext)
-        assertEquals("ewa_lanczos", MpvBuiltInProfiles.HIGH_QUALITY.options.videoScale)
-        assertEquals(Debanding.GPU, MpvBuiltInProfiles.HIGH_QUALITY.options.debanding)
-        assertEquals(DecoderMode.HARDWARE_COPY, MpvBuiltInProfiles.HIGH_QUALITY.options.hardwareDecoding)
+        // High Quality uses ewa_lanczossharp scaling and leaves downscaling at MPV default
+        assertEquals("ewa_lanczossharp", MpvBuiltInProfiles.HIGH_QUALITY.videoScale)
+        assertNull(MpvBuiltInProfiles.HIGH_QUALITY.videoDownscale)
     }
 
     @Test
@@ -92,23 +96,23 @@ class MpvBuiltInProfilesTest {
         val repo = UserPreferencesRepository(context)
 
         // 1. Initial / default read
-        assertEquals("default", repo.playbackProfileId.first())
-        assertEquals(MpvBuiltInProfiles.DEFAULT, repo.playbackProfile.first())
+        assertEquals("mpv_default", repo.playbackProfileId.first())
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, repo.playbackProfile.first())
 
         // 2. Persist valid profile
         repo.setPlaybackProfileId("high_quality")
         assertEquals("high_quality", repo.playbackProfileId.first())
         assertEquals(MpvBuiltInProfiles.HIGH_QUALITY, repo.playbackProfile.first())
 
-        // 3. Persist mobile performance
-        repo.setPlaybackProfileId("mobile_performance")
-        assertEquals("mobile_performance", repo.playbackProfileId.first())
-        assertEquals(MpvBuiltInProfiles.MOBILE_PERFORMANCE, repo.playbackProfile.first())
+        // 3. Persist fast profile
+        repo.setPlaybackProfileId("fast")
+        assertEquals("fast", repo.playbackProfileId.first())
+        assertEquals(MpvBuiltInProfiles.FAST, repo.playbackProfile.first())
 
-        // 4. Stored invalid ID falls back safely to Default
+        // 4. Stored invalid ID falls back safely to MPV Default
         repo.setPlaybackProfileId("corrupted_profile_value")
-        assertEquals("default", repo.playbackProfileId.first())
-        assertEquals(MpvBuiltInProfiles.DEFAULT, repo.playbackProfile.first())
+        assertEquals("mpv_default", repo.playbackProfileId.first())
+        assertEquals(MpvBuiltInProfiles.MPV_DEFAULT, repo.playbackProfile.first())
     }
 
     @Test
@@ -121,7 +125,10 @@ class MpvBuiltInProfilesTest {
         engine.initialize(
             configDir = "/tmp/config",
             cacheDir = "/tmp/cache",
-            options = profile.options,
+            options = MpvOptions(
+                videoScale = profile.videoScale,
+                videoDownscale = profile.videoDownscale,
+            ),
         )
 
         assertEquals(EngineStatus.Ready, engine.status.value)
@@ -130,11 +137,11 @@ class MpvBuiltInProfilesTest {
         val optionCalls = MPVLib.setOptionStringCalls.toList()
         assertTrue("Options must have been configured before init", MPVLib.optionsBeforeInitCount > 0)
 
-        // High Quality options
+        // High Quality scaling + default renderer/decoder options
         assertTrue("vo=gpu must be set", optionCalls.contains("vo" to "gpu"))
-        assertTrue("scale=ewa_lanczos must be set", optionCalls.contains("scale" to "ewa_lanczos"))
-        assertTrue("deband=yes must be set", optionCalls.contains("deband" to "yes"))
-        assertTrue("hwdec=mediacodec-copy must be set", optionCalls.contains("hwdec" to "mediacodec-copy"))
+        assertTrue("scale=ewa_lanczossharp must be set", optionCalls.contains("scale" to "ewa_lanczossharp"))
+        assertFalse("dscale should not be set when videoDownscale is null", optionCalls.any { it.first == "dscale" })
+        assertTrue("hwdec=mediacodec must be set", optionCalls.contains("hwdec" to "mediacodec"))
 
         // Hardcoded options remain unconditionally present
         assertTrue("profile=fast must be unconditionally set", optionCalls.contains("profile" to "fast"))
@@ -145,24 +152,27 @@ class MpvBuiltInProfilesTest {
     }
 
     @Test
-    fun testMobilePerformanceOptionsReachesMpv() {
+    fun testFastProfileOptionsReachMpv() {
         val context = createTestContext()
         val eventHandler = EngineEventHandler()
         val engine = MpvEngine(context, eventHandler)
 
-        val profile = MpvBuiltInProfiles.MOBILE_PERFORMANCE
+        val profile = MpvBuiltInProfiles.FAST
         engine.initialize(
             configDir = "/tmp/config",
             cacheDir = "/tmp/cache",
-            options = profile.options,
+            options = MpvOptions(
+                videoScale = profile.videoScale,
+                videoDownscale = profile.videoDownscale,
+            ),
         )
 
         assertEquals(EngineStatus.Ready, engine.status.value)
         val optionCalls = MPVLib.setOptionStringCalls.toList()
 
         assertTrue("vo=gpu must be set", optionCalls.contains("vo" to "gpu"))
-        assertTrue("vd-lavc-fast=yes must be set", optionCalls.contains("vd-lavc-fast" to "yes"))
-        assertTrue("vd-lavc-skiploopfilter=nonkey must be set", optionCalls.contains("vd-lavc-skiploopfilter" to "nonkey"))
+        assertTrue("scale=bilinear must be set", optionCalls.contains("scale" to "bilinear"))
+        assertTrue("dscale=bilinear must be set", optionCalls.contains("dscale" to "bilinear"))
         assertTrue("hwdec=mediacodec must be set", optionCalls.contains("hwdec" to "mediacodec"))
 
         engine.destroy()
@@ -178,15 +188,19 @@ class MpvBuiltInProfilesTest {
         engine.initialize(
             configDir = "/tmp/config",
             cacheDir = "/tmp/cache",
-            options = profile.options,
+            options = MpvOptions(
+                videoScale = profile.videoScale,
+                videoDownscale = profile.videoDownscale,
+            ),
         )
 
         assertEquals(EngineStatus.Ready, engine.status.value)
         val optionCalls = MPVLib.setOptionStringCalls.toList()
 
         assertTrue("vo=gpu must be set", optionCalls.contains("vo" to "gpu"))
-        assertTrue("scale=spline36 must be set", optionCalls.contains("scale" to "spline36"))
-        assertTrue("hwdec=auto-safe must be set", optionCalls.contains("hwdec" to "auto-safe"))
+        assertTrue("scale=mitchell must be set", optionCalls.contains("scale" to "mitchell"))
+        assertTrue("dscale=mitchell must be set", optionCalls.contains("dscale" to "mitchell"))
+        assertTrue("hwdec=mediacodec must be set", optionCalls.contains("hwdec" to "mediacodec"))
 
         engine.destroy()
     }
@@ -198,7 +212,7 @@ class MpvBuiltInProfilesTest {
         repo.setPlaybackProfileId("high_quality")
 
         val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope, preferencesRepository = repo)
 
         withTimeout(2000) {
             viewModel.engine.status.first { it is EngineStatus.Ready }
@@ -208,8 +222,8 @@ class MpvBuiltInProfilesTest {
         assertTrue("MPVLib.init must have been called", MPVLib.isInitialized)
 
         val optionCalls = MPVLib.setOptionStringCalls.toList()
-        assertTrue("vo=gpu must have been set from selected profile", optionCalls.contains("vo" to "gpu"))
-        assertTrue("scale=ewa_lanczos must have been set from selected profile", optionCalls.contains("scale" to "ewa_lanczos"))
+        assertTrue("vo=gpu must have been set from selected renderer", optionCalls.contains("vo" to "gpu"))
+        assertTrue("scale=ewa_lanczossharp must have been set from selected profile", optionCalls.contains("scale" to "ewa_lanczossharp"))
 
         viewModel.engine.destroy()
     }
@@ -249,10 +263,14 @@ class MpvBuiltInProfilesTest {
         val eventHandler = EngineEventHandler()
         val engine = MpvEngine(context, eventHandler)
 
+        val profile = MpvBuiltInProfiles.BALANCED
         engine.initialize(
             configDir = "/tmp/config",
             cacheDir = "/tmp/cache",
-            options = MpvBuiltInProfiles.BALANCED.options,
+            options = MpvOptions(
+                videoScale = profile.videoScale,
+                videoDownscale = profile.videoDownscale,
+            ),
         )
         assertEquals(EngineStatus.Ready, engine.status.value)
 

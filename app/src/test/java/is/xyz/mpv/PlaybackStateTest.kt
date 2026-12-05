@@ -264,35 +264,37 @@ class PlaybackStateTest {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
             val path = "/storage/emulated/0/Movies/throttle_test.mp4"
             viewModel.loadFile(path)
+            MPVLib.eventProperty("pause", false)
+            waitUntil { viewModel.uiState.value.isPlaying == true }
 
             assertEquals(0, fakeDao.upsertCount)
 
-            // Within 5s window -> throttled, no DB write
+            // Within 30s window -> throttled, no DB write
             fakeClockMs = 1_000L
             MPVLib.eventProperty("time-pos", 1.0)
-            fakeClockMs = 4_999L
-            MPVLib.eventProperty("time-pos", 4.9)
+            fakeClockMs = 29_999L
+            MPVLib.eventProperty("time-pos", 29.9)
             assertEquals(0, fakeDao.upsertCount)
 
-            // Reaches 5s interval -> persisted once
-            fakeClockMs = 5_000L
-            MPVLib.eventProperty("time-pos", 5.0)
+            // Reaches 30s interval -> persisted once
+            fakeClockMs = 30_000L
+            MPVLib.eventProperty("time-pos", 30.0)
             waitUntil { fakeDao.upsertCount == 1 }
             assertEquals(1, fakeDao.upsertCount)
-            assertEquals(5.0, fakeDao.getById(path)?.positionSec ?: 0.0, 0.001)
+            assertEquals(30.0, fakeDao.getById(path)?.positionSec ?: 0.0, 0.001)
 
-            // Subsequent tick within next 5s -> throttled
-            fakeClockMs = 7_500L
-            MPVLib.eventProperty("time-pos", 7.5)
+            // Subsequent tick within next 30s -> throttled
+            fakeClockMs = 45_000L
+            MPVLib.eventProperty("time-pos", 45.0)
             delay(20)
             assertEquals(1, fakeDao.upsertCount)
 
-            // Next 5s interval -> persisted
-            fakeClockMs = 10_000L
-            MPVLib.eventProperty("time-pos", 10.0)
+            // Next 30s interval -> persisted
+            fakeClockMs = 60_000L
+            MPVLib.eventProperty("time-pos", 60.0)
             waitUntil { fakeDao.upsertCount == 2 }
             assertEquals(2, fakeDao.upsertCount)
-            assertEquals(10.0, fakeDao.getById(path)?.positionSec ?: 0.0, 0.001)
+            assertEquals(60.0, fakeDao.getById(path)?.positionSec ?: 0.0, 0.001)
 
             // Manual track selection persists to Room while keeping positionSec intact
             viewModel.selectAudioTrack(3)
@@ -301,7 +303,7 @@ class PlaybackStateTest {
                 fakeDao.getById(path)?.audioTrackId == 3 && fakeDao.getById(path)?.subtitleTrackId == 6
             }
             val saved = fakeDao.getById(path)
-            assertEquals(10.0, saved?.positionSec ?: 0.0, 0.001)
+            assertEquals(60.0, saved?.positionSec ?: 0.0, 0.001)
             assertEquals(3, saved?.audioTrackId)
             assertEquals(6, saved?.subtitleTrackId)
 
