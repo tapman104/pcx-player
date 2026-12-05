@@ -122,7 +122,7 @@ class EngineEventHandler : MPVLib.EventObserver {
      * Returns true if the property was consumed (was a geometry property).
      */
     fun onPropertyLong(property: String, value: Long): Boolean {
-        val next = synchronized(lock) {
+        synchronized(lock) {
             val updated = when (property) {
                 "width" -> currentGeometry.copy(width = value.toInt())
                 "height" -> currentGeometry.copy(height = value.toInt())
@@ -130,9 +130,8 @@ class EngineEventHandler : MPVLib.EventObserver {
                 else -> return false
             }
             currentGeometry = updated
-            updated
+            _videoGeometry.value = updated
         }
-        _videoGeometry.value = next
         return true
     }
 
@@ -142,15 +141,14 @@ class EngineEventHandler : MPVLib.EventObserver {
      * Returns true if the property was consumed.
      */
     fun onPropertyDouble(property: String, value: Double): Boolean {
-        val next = synchronized(lock) {
+        synchronized(lock) {
             when (property) {
                 "time-pos" -> currentPositionSec = value
                 "duration" -> currentDurationSec = value
                 else -> return false
             }
-            PlaybackProgress(currentPositionSec, currentDurationSec)
+            _playbackProgress.value = PlaybackProgress(currentPositionSec, currentDurationSec)
         }
-        _playbackProgress.value = next
         return true
     }
 
@@ -159,8 +157,8 @@ class EngineEventHandler : MPVLib.EventObserver {
         val reset = VideoGeometry()
         synchronized(lock) {
             currentGeometry = reset
+            _videoGeometry.value = reset
         }
-        _videoGeometry.value = reset
     }
 
     /** Reset progress when a new file starts loading. */
@@ -169,8 +167,8 @@ class EngineEventHandler : MPVLib.EventObserver {
         synchronized(lock) {
             currentPositionSec = 0.0
             currentDurationSec = 0.0
+            _playbackProgress.value = reset
         }
-        _playbackProgress.value = reset
     }
 
     fun reset() {
@@ -180,9 +178,9 @@ class EngineEventHandler : MPVLib.EventObserver {
             currentGeometry = VideoGeometry()
             currentPositionSec = 0.0
             currentDurationSec = 0.0
+            _videoGeometry.value = VideoGeometry()
+            _playbackProgress.value = PlaybackProgress()
         }
-        _videoGeometry.value = VideoGeometry()
-        _playbackProgress.value = PlaybackProgress()
     }
 
     fun syncPauseState(isPaused: Boolean) {

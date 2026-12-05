@@ -2,6 +2,11 @@ package `is`.xyz.mpv
 
 import android.content.Context
 import android.content.ContextWrapper
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -282,5 +287,152 @@ class EngineEventHandlerTest {
         assertEquals(VideoGeometry(), handler.geometry.value)
         assertEquals(PlaybackProgress(0.0, 0.0), handler.progress.value)
         assertNull(handler.trackState.value.selectedAudioId)
+    }
+
+    private fun runConcurrentRounds(
+        rounds: Int,
+        vararg tasks: (Int) -> Unit,
+        onRoundComplete: (Int) -> Unit,
+    ) {
+        val workerCount = tasks.size
+        val pool = Executors.newFixedThreadPool(workerCount)
+        val ready = AtomicInteger(0)
+        val roundStart = CyclicBarrier(workerCount + 1)
+        val roundEnd = CyclicBarrier(workerCount + 1)
+        val workerFailure = AtomicReference<Throwable?>(null)
+
+        try {
+            val futures = tasks.map { task ->
+                pool.submit {
+                    try {
+                        for (round in 0 until rounds) {
+                            roundStart.await(10, TimeUnit.SECONDS)
+                            ready.incrementAndGet()
+                            var spins = 0
+                            while (ready.get() < workerCount && spins < 10_000) {
+                                spins++
+                            }
+                            task(round)
+                            roundEnd.await(10, TimeUnit.SECONDS)
+                        }
+                    } catch (t: Throwable) {
+                        workerFailure.compareAndSet(null, t)
+                    }
+                }
+            }
+
+            for (round in 0 until rounds) {
+                ready.set(0)
+                roundStart.await(10, TimeUnit.SECONDS)
+                roundEnd.await(10, TimeUnit.SECONDS)
+                workerFailure.get()?.let { throw it }
+                onRoundComplete(round)
+            }
+            futures.forEach { it.get(10, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun testConcurrentPropertyLongAndClearGeometryKeepStateConsistent() {
+        val handler = EngineEventHandler()
+
+        runConcurrentRounds(
+            rounds = 3000,
+            { round ->
+                handler.onPropertyLong("width", (round + 1).toLong())
+            },
+            { _ ->
+                handler.clearGeometry()
+            },
+        ) { round ->
+            assertEquals(
+                "Geometry StateFlow diverged from currentGeometry on round $round",
+                handler.currentGeometry,
+                handler.videoGeometry.value,
+            )
+        }
+    }
+
+    @Test
+    fun testConcurrentPropertyDoubleAndClearProgressKeepStateConsistent() {
+        val handler = EngineEventHandler()
+
+        runConcurrentRounds(
+            rounds = 3000,
+            { round ->
+                handler.onPropertyDouble("time-pos", (round + 1).toDouble())
+            },
+            { _ ->
+                handler.clearProgress()
+            },
+        ) { round ->
+            val expected = PlaybackProgress(handler.currentPositionSec, handler.currentDurationSec)
+            assertEquals(
+                "PlaybackProgress StateFlow diverged from internal progress fields on round $round",
+                expected,
+                handler.playbackProgress.value,
+            )
+        }
+    }
+
+    @Test
+    fun testConcurrentPropertyUpdatesKeepStateConsistent() {
+        val handler = EngineEventHandler()
+
+        runConcurrentRounds(
+            rounds = 3000,
+            { round ->
+                handler.onPropertyLong("width", (round + 100).toLong())
+                handler.onPropertyDouble("time-pos", (round + 1).toDouble())
+            },
+            { round ->
+                handler.onPropertyLong("height", (round + 200).toLong())
+                handler.onPropertyDouble("duration", (round + 500).toDouble())
+            },
+        ) { round ->
+            assertEquals(
+                "Geometry StateFlow diverged from currentGeometry on round $round",
+                handler.currentGeometry,
+                handler.videoGeometry.value,
+            )
+            val expectedProgress = PlaybackProgress(handler.currentPositionSec, handler.currentDurationSec)
+            assertEquals(
+                "PlaybackProgress StateFlow diverged from internal progress fields on round $round",
+                expectedProgress,
+                handler.playbackProgress.value,
+            )
+        }
+    }
+
+    @Test
+    fun testConcurrentPropertyUpdatesAndResetKeepStateConsistent() {
+        val handler = EngineEventHandler()
+
+        runConcurrentRounds(
+            rounds = 3000,
+            { round ->
+                handler.onPropertyLong("width", (round + 1).toLong())
+            },
+            { round ->
+                handler.onPropertyDouble("time-pos", (round + 1).toDouble())
+            },
+            { _ ->
+                handler.reset()
+            },
+        ) { round ->
+            assertEquals(
+                "Geometry StateFlow diverged from currentGeometry after reset race on round $round",
+                handler.currentGeometry,
+                handler.videoGeometry.value,
+            )
+            val expectedProgress = PlaybackProgress(handler.currentPositionSec, handler.currentDurationSec)
+            assertEquals(
+                "PlaybackProgress StateFlow diverged from internal progress fields after reset race on round $round",
+                expectedProgress,
+                handler.playbackProgress.value,
+            )
+        }
     }
 }
