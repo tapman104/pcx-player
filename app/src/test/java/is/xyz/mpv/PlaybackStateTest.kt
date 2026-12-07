@@ -371,19 +371,26 @@ class PlaybackStateTest {
             assertEquals(0.0, viewModel.playbackProgress.value.positionSec, 0.001)
             assertEquals(0.0, viewModel.eventHandler.currentPositionSec, 0.001)
 
-            // Verify forward and backward ViewModel seeks emit immediately inside throttle window
+            // Verify forward and backward ViewModel seeks suppress stale time-pos during seek and emit on PLAYBACK_RESTART
             fakeEventClockMs = 1_100L
             MPVLib.eventProperty("time-pos", 5.0)
             assertEquals(5.0, viewModel.playbackProgress.value.positionSec, 0.001)
 
             fakeEventClockMs = 1_120L
             viewModel.seekTo(50.0)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+            MPVLib.eventProperty("time-pos", 5.2) // stale provisional position suppressed
+            assertEquals(5.0, viewModel.playbackProgress.value.positionSec, 0.001)
             MPVLib.eventProperty("time-pos", 50.0)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
             assertEquals(50.0, viewModel.playbackProgress.value.positionSec, 0.001)
 
             fakeEventClockMs = 1_140L
             viewModel.seekBy(-15.0)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
             MPVLib.eventProperty("time-pos", 35.0)
+            assertEquals(50.0, viewModel.playbackProgress.value.positionSec, 0.001)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
             assertEquals(35.0, viewModel.playbackProgress.value.positionSec, 0.001)
         } finally {
             viewModel.engine.destroy()

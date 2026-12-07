@@ -84,6 +84,8 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     private var lastEmitMs: Long? = null
 
+    private var isSeeking: Boolean = false
+
     internal var nowMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
 
     override fun eventProperty(property: String, value: MPVNode) {
@@ -123,8 +125,8 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     override fun event(eventId: Int) {
         when (eventId) {
-            MPVLib.MpvEvent.MPV_EVENT_SEEK -> invalidateProgressThrottle()
-            MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> flushProgressOrInvalidateThrottle()
+            MPVLib.MpvEvent.MPV_EVENT_SEEK -> onSeekStarted()
+            MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> onPlaybackRestart()
             MPVLib.MpvEvent.MPV_EVENT_END_FILE -> flushPendingProgress()
         }
     }
@@ -158,6 +160,9 @@ class EngineEventHandler : MPVLib.EventObserver {
             when (property) {
                 "time-pos" -> {
                     currentPositionSec = value
+                    if (isSeeking) {
+                        return true
+                    }
                     val now = nowMsProvider()
                     val prev = lastEmitMs
                     if (prev != null && now - prev < PROGRESS_THROTTLE_MS) {
@@ -178,25 +183,22 @@ class EngineEventHandler : MPVLib.EventObserver {
         return true
     }
 
-    /**
-     * Clears the throttle window so the next `time-pos` update emits immediately.
-     */
-    internal fun invalidateProgressThrottle() {
+    private fun onSeekStarted() {
         synchronized(lock) {
-            lastEmitMs = null
+            isSeeking = true
         }
     }
 
-    private fun flushProgressOrInvalidateThrottle() {
+    private fun onPlaybackRestart() {
         synchronized(lock) {
-            if (!publishIfStaleLocked()) {
-                lastEmitMs = null
-            }
+            isSeeking = false
+            lastEmitMs = null
         }
     }
 
     private fun flushPendingProgress() {
         synchronized(lock) {
+            isSeeking = false
             publishIfStaleLocked()
         }
     }
@@ -227,6 +229,7 @@ class EngineEventHandler : MPVLib.EventObserver {
             currentPositionSec = 0.0
             currentDurationSec = 0.0
             lastEmitMs = null
+            isSeeking = false
             _playbackProgress.value = reset
         }
     }
@@ -239,6 +242,7 @@ class EngineEventHandler : MPVLib.EventObserver {
             currentPositionSec = 0.0
             currentDurationSec = 0.0
             lastEmitMs = null
+            isSeeking = false
             _videoGeometry.value = VideoGeometry()
             _playbackProgress.value = PlaybackProgress()
         }

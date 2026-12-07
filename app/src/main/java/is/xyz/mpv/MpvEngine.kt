@@ -384,7 +384,6 @@ open class MpvEngine(
      */
     fun seekTo(positionSec: Double) {
         if (!isReady || !positionSec.isFinite()) return
-        eventHandler.invalidateProgressThrottle()
         MPVLib.command(arrayOf("seek", formatSeekArg(positionSec), "absolute"))
     }
 
@@ -395,7 +394,6 @@ open class MpvEngine(
      */
     fun seekBy(offsetSec: Double) {
         if (!isReady || !offsetSec.isFinite()) return
-        eventHandler.invalidateProgressThrottle()
         MPVLib.command(arrayOf("seek", formatSeekArg(offsetSec), "relative"))
     }
 

@@ -625,3 +625,11 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 **07.12.2026
 
 *fix(player): improve playback progress handling and seek synchronization
+
+
+*fix(player): decouple progress/track restoration and suppress seek progress jitter
+
+- EngineEventHandler: track `isSeeking` across `MPV_EVENT_SEEK` and `MPV_EVENT_PLAYBACK_RESTART` to suppress provisional `time-pos` UI emissions while seeking, and reset `lastEmitMs` on restart
+- MpvEngine: remove pre-seek `invalidateProgressThrottle()` calls from `seekTo` and `seekBy`
+- PlayerViewModel: separate position restoration (gated on `durationSec > 0.0`) from per-video audio/subtitle track restoration, fold saved track overrides into the audio/subtitle `distinctUntilChanged` collectors, and collect `playbackProgress` directly for periodic Room saves without per-tick `combine`/`Triple` allocations
+- Tests: update `EngineEventHandlerTest`, `MpvEngineTest`, and `PlaybackStateTest` for seek-gated progress throttling

@@ -1200,28 +1200,46 @@ class MpvEngineTest {
         MPVLib.eventProperty("time-pos", 10.0)
         assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
 
-        // Forward seek inside 200ms throttle window publishes immediately when time-pos arrives
+        // Forward seek inside 200ms throttle window suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
         fakeClockMs = 1_020L
         engine.seekBy(15.0)
         assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size) // no duplicate on command itself
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        fakeClockMs = 1_025L
+        MPVLib.eventProperty("time-pos", 10.5) // stale/provisional during seek
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
         fakeClockMs = 1_030L
-        MPVLib.eventProperty("time-pos", 25.0)
+        MPVLib.eventProperty("time-pos", 25.0) // real position before restart
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+        fakeClockMs = 1_035L
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
         assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
         assertEquals(25.0, eventHandler.playbackProgress.value.positionSec, 0.001)
 
-        // Backward seek inside 200ms throttle window publishes immediately when time-pos arrives
+        // Backward seek inside 200ms throttle window suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
         fakeClockMs = 1_050L
         engine.seekBy(-10.0)
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        fakeClockMs = 1_055L
+        MPVLib.eventProperty("time-pos", 25.2) // stale/provisional during seek
+        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
         fakeClockMs = 1_060L
         MPVLib.eventProperty("time-pos", 15.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+        fakeClockMs = 1_065L
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
         assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
         assertEquals(15.0, eventHandler.playbackProgress.value.positionSec, 0.001)
 
-        // Absolute seek inside 200ms throttle window publishes immediately when time-pos arrives
+        // Absolute seek inside 200ms throttle window suppresses time-pos during seek and emits on PLAYBACK_RESTART
         fakeClockMs = 1_080L
         engine.seekTo(80.0)
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
         fakeClockMs = 1_090L
         MPVLib.eventProperty("time-pos", 80.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
+        fakeClockMs = 1_095L
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
         assertEquals(resetEmissionsAfterFirstPlay + 5, emissions.size)
         assertEquals(80.0, eventHandler.playbackProgress.value.positionSec, 0.001)
 
