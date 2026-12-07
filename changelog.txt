@@ -620,3 +620,8 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 *Improve player lifecycle handling and expand unit tests 
 
 *Fix EngineEventHandler state synchronization race
+
+
+**07.12.2026
+
+*fix(player): improve playback progress handling and seek synchronization

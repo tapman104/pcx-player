@@ -251,6 +251,7 @@ class PlaybackStateTest {
         val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
         val testScope = CoroutineScope(Dispatchers.Unconfined)
         var fakeClockMs = 0L
+        var eventClockMs = 0L
         val viewModel = PlayerViewModel(
             appContext = context,
             coroutineScope = testScope,
@@ -258,6 +259,10 @@ class PlaybackStateTest {
             playbackStateRepository = playbackRepo,
         ).apply {
             nowMsProvider = { fakeClockMs }
+            eventHandler.nowMsProvider = {
+                eventClockMs += 200L
+                eventClockMs
+            }
         }
 
         try {
@@ -314,6 +319,72 @@ class PlaybackStateTest {
             }
             assertNull(fakeDao.getById(path)?.subtitleTrackId)
             assertEquals(3, fakeDao.getById(path)?.audioTrackId)
+        } finally {
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun testPlaybackHistoryPersistsLatestRawPositionEvenWhenUiProgressIsThrottled() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val fakeDao = FakePlaybackStateDao()
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        var fakeWallClockMs = 0L
+        var fakeEventClockMs = 1_000L
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        ).apply {
+            nowMsProvider = { fakeWallClockMs }
+            eventHandler.nowMsProvider = { fakeEventClockMs }
+        }
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            val pathA = "/storage/emulated/0/Movies/history_a.mkv"
+            val pathB = "/storage/emulated/0/Movies/history_b.mkv"
+            viewModel.loadFile(pathA)
+            MPVLib.eventProperty("pause", false)
+            waitUntil { viewModel.uiState.value.isPlaying == true }
+
+            // Initial UI progress emit at t=1000
+            fakeEventClockMs = 1_000L
+            MPVLib.eventProperty("time-pos", 10.0)
+            assertEquals(10.0, viewModel.playbackProgress.value.positionSec, 0.001)
+
+            // Subsequent update inside 200ms UI throttle window updates currentPositionSec only
+            fakeEventClockMs = 1_050L
+            MPVLib.eventProperty("time-pos", 10.18)
+            assertEquals(10.0, viewModel.playbackProgress.value.positionSec, 0.001)
+            assertEquals(10.18, viewModel.eventHandler.currentPositionSec, 0.001)
+
+            // Switching files flushes persistCurrentPositionIfReady using latest raw currentPositionSec (10.18, not 10.0)
+            viewModel.loadFile(pathB)
+            waitUntil { fakeDao.getById(pathA) != null }
+            assertEquals(10.18, fakeDao.getById(pathA)?.positionSec ?: 0.0, 0.001)
+
+            // Verify reset on loadFile did not leak pathA's progress into pathB
+            assertEquals(0.0, viewModel.playbackProgress.value.positionSec, 0.001)
+            assertEquals(0.0, viewModel.eventHandler.currentPositionSec, 0.001)
+
+            // Verify forward and backward ViewModel seeks emit immediately inside throttle window
+            fakeEventClockMs = 1_100L
+            MPVLib.eventProperty("time-pos", 5.0)
+            assertEquals(5.0, viewModel.playbackProgress.value.positionSec, 0.001)
+
+            fakeEventClockMs = 1_120L
+            viewModel.seekTo(50.0)
+            MPVLib.eventProperty("time-pos", 50.0)
+            assertEquals(50.0, viewModel.playbackProgress.value.positionSec, 0.001)
+
+            fakeEventClockMs = 1_140L
+            viewModel.seekBy(-15.0)
+            MPVLib.eventProperty("time-pos", 35.0)
+            assertEquals(35.0, viewModel.playbackProgress.value.positionSec, 0.001)
         } finally {
             viewModel.engine.destroy()
         }

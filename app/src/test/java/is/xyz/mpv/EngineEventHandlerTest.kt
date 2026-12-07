@@ -6,6 +6,7 @@ import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -357,7 +358,10 @@ class EngineEventHandlerTest {
 
     @Test
     fun testConcurrentPropertyDoubleAndClearProgressKeepStateConsistent() {
-        val handler = EngineEventHandler()
+        val fakeClockMs = AtomicLong(0L)
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeClockMs.addAndGet(200L) }
+        }
 
         runConcurrentRounds(
             rounds = 3000,
@@ -379,7 +383,10 @@ class EngineEventHandlerTest {
 
     @Test
     fun testConcurrentPropertyUpdatesKeepStateConsistent() {
-        val handler = EngineEventHandler()
+        val fakeClockMs = AtomicLong(0L)
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeClockMs.addAndGet(200L) }
+        }
 
         runConcurrentRounds(
             rounds = 3000,
@@ -408,7 +415,10 @@ class EngineEventHandlerTest {
 
     @Test
     fun testConcurrentPropertyUpdatesAndResetKeepStateConsistent() {
-        val handler = EngineEventHandler()
+        val fakeClockMs = AtomicLong(0L)
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeClockMs.addAndGet(200L) }
+        }
 
         runConcurrentRounds(
             rounds = 3000,
@@ -434,5 +444,206 @@ class EngineEventHandlerTest {
                 handler.playbackProgress.value,
             )
         }
+    }
+
+    @Test
+    fun testFirstEventAtClockZeroEmitsAndSubsequentEventsInside200msThrottle() {
+        var fakeNowMs = 0L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        // First event at clock time 0 must emit immediately (lastEmitMs == null)
+        assertTrue(handler.onPropertyDouble("time-pos", 1.0))
+        assertEquals(1.0, handler.currentPositionSec, 0.001)
+        assertEquals(listOf(PlaybackProgress(1.0, 0.0)), emissions)
+
+        // Subsequent events inside 200ms update raw currentPositionSec but do not emit
+        fakeNowMs = 16L
+        assertTrue(handler.onPropertyDouble("time-pos", 1.016))
+        assertEquals(1.016, handler.currentPositionSec, 0.001)
+        assertEquals(1.0, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(1, emissions.size)
+
+        fakeNowMs = 199L
+        assertTrue(handler.onPropertyDouble("time-pos", 1.199))
+        assertEquals(1.199, handler.currentPositionSec, 0.001)
+        assertEquals(1.0, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(1, emissions.size)
+
+        // At exactly 200ms elapsed, emits latest position
+        fakeNowMs = 200L
+        assertTrue(handler.onPropertyDouble("time-pos", 1.200))
+        assertEquals(1.200, handler.currentPositionSec, 0.001)
+        assertEquals(1.200, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(2, emissions.size)
+        assertEquals(PlaybackProgress(1.200, 0.0), emissions.last())
+
+        // Subsequent update within 200ms of 200L is throttled again
+        fakeNowMs = 350L
+        assertTrue(handler.onPropertyDouble("time-pos", 1.350))
+        assertEquals(1.350, handler.currentPositionSec, 0.001)
+        assertEquals(1.200, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(2, emissions.size)
+    }
+
+    @Test
+    fun testClearProgressAndResetClearThrottleWindowAtZeroAndNonZeroClock() {
+        var fakeNowMs = 0L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        // Emit at t = 0
+        handler.onPropertyDouble("time-pos", 10.0)
+        assertEquals(1, emissions.size)
+
+        // clearProgress() at t = 0 resets lastEmitMs = null
+        handler.clearProgress()
+        assertEquals(PlaybackProgress(0.0, 0.0), handler.playbackProgress.value)
+        assertEquals(0.0, handler.currentPositionSec, 0.001)
+        assertEquals(2, emissions.size)
+
+        // Next time-pos even at t = 0 (< 200ms) must emit immediately
+        handler.onPropertyDouble("time-pos", 0.5)
+        assertEquals(0.5, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(0.5, 0.0), emissions.last())
+
+        // Throttle is active again at t = 20
+        fakeNowMs = 20L
+        handler.onPropertyDouble("time-pos", 1.0)
+        assertEquals(0.5, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(3, emissions.size)
+
+        // reset() at t = 50 resets lastEmitMs = null and clears old file duration/position
+        handler.onPropertyDouble("duration", 240.0)
+        assertEquals(4, emissions.size)
+        fakeNowMs = 50L
+        handler.reset()
+        assertEquals(PlaybackProgress(0.0, 0.0), handler.playbackProgress.value)
+        assertEquals(0.0, handler.currentPositionSec, 0.001)
+        assertEquals(0.0, handler.currentDurationSec, 0.001)
+        assertEquals(5, emissions.size)
+
+        // Next time-pos at t = 60 (< 200ms) emits immediately without leaking old duration
+        fakeNowMs = 60L
+        handler.onPropertyDouble("time-pos", 2.0)
+        assertEquals(PlaybackProgress(2.0, 0.0), handler.playbackProgress.value)
+        assertEquals(6, emissions.size)
+        assertEquals(PlaybackProgress(2.0, 0.0), emissions.last())
+    }
+
+    @Test
+    fun testSeekAndPlaybackCompletionEventsEmitWithoutDuplicates() {
+        var fakeNowMs = 1_000L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        handler.onPropertyDouble("duration", 100.0)
+        handler.onPropertyDouble("time-pos", 20.0)
+        assertEquals(2, emissions.size)
+
+        // MPV_EVENT_SEEK inside 200ms window does not emit a duplicate, but allows next time-pos immediately
+        fakeNowMs = 1_050L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        assertEquals(2, emissions.size)
+
+        fakeNowMs = 1_060L
+        handler.onPropertyDouble("time-pos", 50.0)
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(50.0, 100.0), emissions.last())
+
+        // MPV_EVENT_PLAYBACK_RESTART when already up to date must not emit a duplicate
+        fakeNowMs = 1_070L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+        assertEquals(3, emissions.size)
+
+        // If a time-pos was throttled before MPV_EVENT_PLAYBACK_RESTART, restart flushes it immediately
+        fakeNowMs = 1_080L
+        handler.onPropertyDouble("time-pos", 51.0)
+        assertEquals(4, emissions.size)
+        fakeNowMs = 1_090L
+        handler.onPropertyDouble("time-pos", 35.0) // throttled backward jump
+        assertEquals(4, emissions.size)
+        fakeNowMs = 1_100L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+        assertEquals(5, emissions.size)
+        assertEquals(PlaybackProgress(35.0, 100.0), emissions.last())
+
+        // Throttled final position flushes on MPV_EVENT_END_FILE without duplicating if already published
+        fakeNowMs = 1_120L
+        handler.onPropertyDouble("time-pos", 100.0)
+        assertEquals(5, emissions.size)
+        fakeNowMs = 1_130L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        assertEquals(6, emissions.size)
+        assertEquals(PlaybackProgress(100.0, 100.0), emissions.last())
+
+        // Duplicate END_FILE does not re-emit
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        assertEquals(6, emissions.size)
+    }
+
+    @Test
+    fun testDurationDeduplicatesUnchangedValuesAndEmitsOnChange() {
+        var fakeNowMs = 1_000L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        // Emit initial time-pos at t = 1000
+        assertTrue(handler.onPropertyDouble("time-pos", 5.0))
+        assertEquals(1, emissions.size)
+
+        // Advance time-pos inside throttle window so currentPositionSec != playbackProgress.positionSec
+        fakeNowMs = 1_010L
+        assertTrue(handler.onPropertyDouble("time-pos", 5.2))
+        assertEquals(5.2, handler.currentPositionSec, 0.001)
+        assertEquals(1, emissions.size)
+
+        // Unchanged duration (0.0 == currentDurationSec) must NOT emit even though currentPositionSec changed
+        fakeNowMs = 1_020L
+        assertTrue(handler.onPropertyDouble("duration", 0.0))
+        assertEquals(1, emissions.size)
+        assertEquals(PlaybackProgress(5.0, 0.0), handler.playbackProgress.value)
+
+        // Changed duration emits immediately regardless of time-pos throttle window
+        fakeNowMs = 1_030L
+        assertTrue(handler.onPropertyDouble("duration", 120.0))
+        assertEquals(120.0, handler.currentDurationSec, 0.001)
+        assertEquals(2, emissions.size)
+        assertEquals(PlaybackProgress(5.2, 120.0), handler.playbackProgress.value)
+
+        // Advance time-pos inside throttle window again, then send duplicate duration 120.0
+        fakeNowMs = 1_040L
+        assertTrue(handler.onPropertyDouble("time-pos", 5.4))
+        fakeNowMs = 1_050L
+        assertTrue(handler.onPropertyDouble("duration", 120.0))
+        assertEquals(2, emissions.size)
+        assertEquals(PlaybackProgress(5.2, 120.0), handler.playbackProgress.value)
+
+        // Different duration emits again
+        fakeNowMs = 1_060L
+        assertTrue(handler.onPropertyDouble("duration", 180.0))
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(5.4, 180.0), handler.playbackProgress.value)
     }
 }

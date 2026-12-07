@@ -118,7 +118,7 @@ class PlayerViewModel(
 
     private val scope = coroutineScope ?: viewModelScope
 
-    private val eventHandler = EngineEventHandler()
+    internal val eventHandler = EngineEventHandler()
 
     // -- engine is public so PlayScreen can hand it to MpvSurfaceView -------
     // MpvEngine owns pending-file management and coordinates engine/surface readiness.
@@ -378,23 +378,24 @@ class PlayerViewModel(
                 if (status !is EngineStatus.Ready) return@collect
                 if (restoreState !is PlaybackRestoreState.Loaded) return@collect
                 if (uiState.value.isPlaying != true) return@collect
-                if (progress.positionSec <= 0.0) return@collect
+                val currentPos = eventHandler.currentPositionSec
+                if (currentPos <= 0.0) return@collect
 
                 val savedPos = restoreState.saved?.positionSec ?: 0.0
                 if (savedPos > 0.0 && appliedPositionOnReadyLoadId != restoreState.loadId) return@collect
                 if (savedPos > 0.0 && progress.durationSec > 0.0 && confirmedPositionAfterDurationLoadId != restoreState.loadId) return@collect
-                if (savedPos > 0.0 && confirmedPositionAfterDurationLoadId != restoreState.loadId && progress.positionSec < 1.0) return@collect
+                if (savedPos > 0.0 && confirmedPositionAfterDurationLoadId != restoreState.loadId && currentPos < 1.0) return@collect
 
                 val nowMs = nowMsProvider()
-                if (progress.positionSec == lastSavedPositionSec) return@collect
+                if (currentPos == lastSavedPositionSec) return@collect
                 if (nowMs - lastPositionSavedAtMs < POSITION_SAVE_INTERVAL_MS) {
                     return@collect
                 }
                 lastPositionSavedAtMs = nowMs
-                lastSavedPositionSec = progress.positionSec
+                lastSavedPositionSec = currentPos
                 val path = restoreState.videoPath
                 scope.launch {
-                    playbackStateRepository.updatePosition(path, progress.positionSec)
+                    playbackStateRepository.updatePosition(path, currentPos)
                 }
             }
         }
@@ -698,7 +699,7 @@ class PlayerViewModel(
         val path = currentVideoPath ?: return
         val restoreState = _restoreState.value as? PlaybackRestoreState.Loaded ?: return
         if (restoreState.videoPath != path) return
-        val currentPos = eventHandler.playbackProgress.value.positionSec
+        val currentPos = eventHandler.currentPositionSec
         if (currentPos <= 0.0 || currentPos == lastSavedPositionSec) return
         val savedPos = restoreState.saved?.positionSec ?: 0.0
         if (savedPos > 0.0 && appliedPositionOnReadyLoadId != restoreState.loadId) return

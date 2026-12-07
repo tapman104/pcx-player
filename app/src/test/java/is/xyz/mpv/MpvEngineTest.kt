@@ -9,7 +9,8 @@ import java.util.concurrent.TimeUnit
 import `is`.xyz.mpv.state.VideoTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
+
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -214,7 +215,13 @@ class MpvEngineTest {
 
     @Test
     fun testInitFailureWithDestroyFailureClearsFieldsAndRetryDestroySucceeds() {
-        val eventHandler = EngineEventHandler()
+        var fakeClockMs = 0L
+        val eventHandler = EngineEventHandler().apply {
+            nowMsProvider = {
+                fakeClockMs += 200L
+                fakeClockMs
+            }
+        }
         val context = createTestContext()
         val engine = MpvEngine(context, eventHandler)
 
@@ -307,7 +314,13 @@ class MpvEngineTest {
 
     @Test
     fun testInitFailureWithDestroySuccessClearsFieldsImmediately() {
-        val eventHandler = EngineEventHandler()
+        var fakeClockMs = 0L
+        val eventHandler = EngineEventHandler().apply {
+            nowMsProvider = {
+                fakeClockMs += 200L
+                fakeClockMs
+            }
+        }
         val context = createTestContext()
         val engine = MpvEngine(context, eventHandler)
 
@@ -1162,5 +1175,74 @@ class MpvEngineTest {
             assertEquals(expectedPanX, MPVLib.getPropertyDouble("video-pan-x") ?: Double.NaN, 1e-6)
             assertEquals(expectedPanY, MPVLib.getPropertyDouble("video-pan-y") ?: Double.NaN, 1e-6)
         }
+    }
+
+    @Test
+    fun testExplicitForwardAndBackwardSeeksBypassThrottleAndPlayFileDoesNotLeakProgress() {
+        var fakeClockMs = 1_000L
+        val eventHandler = EngineEventHandler().apply {
+            nowMsProvider = { fakeClockMs }
+        }
+        val context = createTestContext()
+        val engine = MpvEngine(context, eventHandler)
+        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        engine.onSurfaceCreated(surface)
+
+        val emissions = mutableListOf<PlaybackProgress>()
+        eventHandler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        engine.playFile("/path/to/file_a.mp4")
+        val resetEmissionsAfterFirstPlay = emissions.size
+        MPVLib.eventProperty("duration", 120.0)
+        MPVLib.eventProperty("time-pos", 10.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+
+        // Forward seek inside 200ms throttle window publishes immediately when time-pos arrives
+        fakeClockMs = 1_020L
+        engine.seekBy(15.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size) // no duplicate on command itself
+        fakeClockMs = 1_030L
+        MPVLib.eventProperty("time-pos", 25.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+        assertEquals(25.0, eventHandler.playbackProgress.value.positionSec, 0.001)
+
+        // Backward seek inside 200ms throttle window publishes immediately when time-pos arrives
+        fakeClockMs = 1_050L
+        engine.seekBy(-10.0)
+        fakeClockMs = 1_060L
+        MPVLib.eventProperty("time-pos", 15.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
+        assertEquals(15.0, eventHandler.playbackProgress.value.positionSec, 0.001)
+
+        // Absolute seek inside 200ms throttle window publishes immediately when time-pos arrives
+        fakeClockMs = 1_080L
+        engine.seekTo(80.0)
+        fakeClockMs = 1_090L
+        MPVLib.eventProperty("time-pos", 80.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 5, emissions.size)
+        assertEquals(80.0, eventHandler.playbackProgress.value.positionSec, 0.001)
+
+        // Switching to file B via playFile resets progress and does not leak file A's position/duration
+        fakeClockMs = 1_100L
+        engine.playFile("/path/to/file_b.mp4")
+        assertEquals(PlaybackProgress(0.0, 0.0), eventHandler.playbackProgress.value)
+        assertEquals(0.0, eventHandler.currentPositionSec, 0.001)
+        assertEquals(0.0, eventHandler.currentDurationSec, 0.001)
+
+        // Stale END_FILE from replaced file does not re-emit old progress
+        val countBeforeEnd = emissions.size
+        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        assertEquals(countBeforeEnd, emissions.size)
+
+        // First progress update for file B emits immediately inside 200ms of file A's last seek
+        fakeClockMs = 1_110L
+        MPVLib.eventProperty("time-pos", 0.5)
+        assertEquals(PlaybackProgress(0.5, 0.0), eventHandler.playbackProgress.value)
+        assertEquals(countBeforeEnd + 1, emissions.size)
+
+        engine.destroy()
     }
 }

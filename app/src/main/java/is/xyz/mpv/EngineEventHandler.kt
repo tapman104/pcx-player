@@ -1,5 +1,6 @@
 package `is`.xyz.mpv
 
+import android.os.SystemClock
 import android.util.Log
 import com.potato.player.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +82,10 @@ class EngineEventHandler : MPVLib.EventObserver {
         get() = synchronized(lock) { field }
         private set(value) = synchronized(lock) { field = value }
 
+    private var lastEmitMs: Long? = null
+
+    internal var nowMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
+
     override fun eventProperty(property: String, value: MPVNode) {
         if (property == "track-list") {
             handleTrackListNode(value)
@@ -116,6 +121,14 @@ class EngineEventHandler : MPVLib.EventObserver {
         onPropertyDouble(property, value)
     }
 
+    override fun event(eventId: Int) {
+        when (eventId) {
+            MPVLib.MpvEvent.MPV_EVENT_SEEK -> invalidateProgressThrottle()
+            MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> flushProgressOrInvalidateThrottle()
+            MPVLib.MpvEvent.MPV_EVENT_END_FILE -> flushPendingProgress()
+        }
+    }
+
     /**
      * Feed a geometry-relevant property update in.
      *
@@ -143,12 +156,58 @@ class EngineEventHandler : MPVLib.EventObserver {
     fun onPropertyDouble(property: String, value: Double): Boolean {
         synchronized(lock) {
             when (property) {
-                "time-pos" -> currentPositionSec = value
-                "duration" -> currentDurationSec = value
+                "time-pos" -> {
+                    currentPositionSec = value
+                    val now = nowMsProvider()
+                    val prev = lastEmitMs
+                    if (prev != null && now - prev < PROGRESS_THROTTLE_MS) {
+                        return true
+                    }
+                    lastEmitMs = now
+                }
+                "duration" -> {
+                    if (value == currentDurationSec) {
+                        return true
+                    }
+                    currentDurationSec = value
+                }
                 else -> return false
             }
             _playbackProgress.value = PlaybackProgress(currentPositionSec, currentDurationSec)
         }
+        return true
+    }
+
+    /**
+     * Clears the throttle window so the next `time-pos` update emits immediately.
+     */
+    internal fun invalidateProgressThrottle() {
+        synchronized(lock) {
+            lastEmitMs = null
+        }
+    }
+
+    private fun flushProgressOrInvalidateThrottle() {
+        synchronized(lock) {
+            if (!publishIfStaleLocked()) {
+                lastEmitMs = null
+            }
+        }
+    }
+
+    private fun flushPendingProgress() {
+        synchronized(lock) {
+            publishIfStaleLocked()
+        }
+    }
+
+    private fun publishIfStaleLocked(): Boolean {
+        val current = _playbackProgress.value
+        if (current.positionSec == currentPositionSec && current.durationSec == currentDurationSec) {
+            return false
+        }
+        lastEmitMs = nowMsProvider()
+        _playbackProgress.value = PlaybackProgress(currentPositionSec, currentDurationSec)
         return true
     }
 
@@ -167,6 +226,7 @@ class EngineEventHandler : MPVLib.EventObserver {
         synchronized(lock) {
             currentPositionSec = 0.0
             currentDurationSec = 0.0
+            lastEmitMs = null
             _playbackProgress.value = reset
         }
     }
@@ -178,6 +238,7 @@ class EngineEventHandler : MPVLib.EventObserver {
             currentGeometry = VideoGeometry()
             currentPositionSec = 0.0
             currentDurationSec = 0.0
+            lastEmitMs = null
             _videoGeometry.value = VideoGeometry()
             _playbackProgress.value = PlaybackProgress()
         }
@@ -262,6 +323,7 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     companion object {
         private const val TAG = "EngineEventHandler"
+        private const val PROGRESS_THROTTLE_MS = 200L
 
         /**
          * Parses the raw "track-list" [MPVNode] into a list of [Track].
