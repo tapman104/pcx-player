@@ -7,18 +7,18 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,11 +33,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,10 +62,8 @@ import `is`.xyz.mpv.ui.SeekSource
 import `is`.xyz.mpv.ui.SlideToUnlock
 import `is`.xyz.mpv.ui.SubtitleTrackSheet
 import `is`.xyz.mpv.ui.VideoSurface
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 
 private enum class TrackDialogType {
     NONE,
@@ -73,6 +71,15 @@ private enum class TrackDialogType {
     SUBTITLE,
     MORE_OPTIONS
 }
+
+private data class GestureState(
+    val indicator: GestureIndicator? = null,
+    val isLongPressActive: MutableState<Boolean> = mutableStateOf(false),
+    val doubleTapAccumulatedDelta: Double = 0.0,
+    val doubleTapStartSec: Double = 0.0,
+    val seekStartSec: Double = 0.0,
+    val seekAccumulatedDelta: Double = 0.0,
+)
 
 @Composable
 fun PlayScreen(
@@ -114,26 +121,39 @@ fun PlayScreen(
     }
 
     var isLocked by remember { mutableStateOf(false) }
-    var lockControlsVisible by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(false) }
     var activeDialog by remember { mutableStateOf(TrackDialogType.NONE) }
-    var indicator by remember { mutableStateOf<GestureIndicator?>(null) }
-    val isLongPressActive = remember { mutableStateOf(false) }
-    var doubleTapAccumulatedDelta by remember { mutableStateOf(0.0) }
-    var doubleTapStartSec by remember { mutableStateOf(0.0) }
-    var seekStartSec by remember { mutableStateOf(0.0) }
-    var seekAccumulatedDelta by remember { mutableStateOf(0.0) }
-    val coroutineScope = rememberCoroutineScope()
-    val hideJob = remember { JobHolder() }
+    val gestureState = remember { mutableStateOf(GestureState()) }
+    var hideTimerTrigger by remember { mutableStateOf(0) }
+    var isSeekBarDragging by remember { mutableStateOf(false) }
     var topBarHeight by remember { mutableStateOf(0.dp) }
     var bottomBarHeight by remember { mutableStateOf(0.dp) }
     val density = LocalDensity.current
 
     fun resetHideTimer() {
-        if (isPipMode || isLocked || !controlsVisible) return
-        hideJob.job?.cancel()
-        if (uiState.isPlaying != true) return
-        hideJob.job = coroutineScope.launch {
+        hideTimerTrigger++
+    }
+
+    // Single owner of the auto-hide control-visibility countdown.
+    LaunchedEffect(
+        isPipMode,
+        isLocked,
+        controlsVisible,
+        uiState.isPlaying,
+        activeDialog,
+        gestureState.value.indicator,
+        isSeekBarDragging,
+        hideTimerTrigger,
+    ) {
+        if (
+            !isPipMode &&
+            !isLocked &&
+            controlsVisible &&
+            uiState.isPlaying == true &&
+            activeDialog == TrackDialogType.NONE &&
+            gestureState.value.indicator == null &&
+            !isSeekBarDragging
+        ) {
             delay(5_000)
             controlsVisible = false
         }
@@ -143,64 +163,47 @@ fun PlayScreen(
         if (isPipMode) {
             activeDialog = TrackDialogType.NONE
             controlsVisible = false
-            indicator = null
+            gestureState.value = gestureState.value.copy(indicator = null)
         }
     }
 
-    LaunchedEffect(indicator, isLongPressActive.value) {
-        if (indicator != null) {
-            hideJob.job?.cancel()
+    LaunchedEffect(gestureState.value.indicator, gestureState.value.isLongPressActive.value) {
+        val currentIndicator = gestureState.value.indicator
+        if (currentIndicator != null) {
             controlsVisible = false
-            if (isLongPressActive.value || indicator is GestureIndicator.Zoom) {
+            if (gestureState.value.isLongPressActive.value || currentIndicator is GestureIndicator.Zoom) {
                 return@LaunchedEffect
             }
-            val timeoutMs = if (indicator is GestureIndicator.Seek && (indicator as GestureIndicator.Seek).source == SeekSource.DOUBLE_TAP) {
+            val timeoutMs = if (currentIndicator is GestureIndicator.Seek && currentIndicator.source == SeekSource.DOUBLE_TAP) {
                 700L
             } else {
                 600L
             }
             delay(timeoutMs)
-            if (!isLongPressActive.value) {
-                indicator = null
-                doubleTapAccumulatedDelta = 0.0
+            if (!gestureState.value.isLongPressActive.value) {
+                gestureState.value = gestureState.value.copy(
+                    indicator = null,
+                    doubleTapAccumulatedDelta = 0.0,
+                )
             }
         }
     }
 
-    LaunchedEffect(controlsVisible, isLocked) {
-        val effectiveControlsVisible = !isLocked && controlsVisible
-        onControlsVisibilityChanged?.invoke(effectiveControlsVisible)
-        if (!effectiveControlsVisible) {
+    LaunchedEffect(controlsVisible) {
+        onControlsVisibilityChanged?.invoke(controlsVisible)
+        if (!controlsVisible) {
             topBarHeight = 0.dp
             bottomBarHeight = 0.dp
         }
     }
 
-    LaunchedEffect(activeDialog) {
-        if (activeDialog != TrackDialogType.NONE) {
-            hideJob.job?.cancel()
-        }
-    }
-
-    LaunchedEffect(uiState.isPlaying) {
-        if (uiState.isPlaying == true && controlsVisible) {
-            resetHideTimer()
-        } else {
-            hideJob.job?.cancel()
-        }
-    }
-
     LaunchedEffect(uiState.currentFileName) {
-        hideJob.job?.cancel()
         controlsVisible = false
     }
 
     BackHandler(enabled = !isPipMode && activeDialog != TrackDialogType.NONE) {
         activeDialog = TrackDialogType.NONE
         resetHideTimer()
-    }
-
-    BackHandler(enabled = !isPipMode && isLocked) {
     }
 
     val handleBack: () -> Unit = onBackClick ?: {
@@ -230,111 +233,55 @@ fun PlayScreen(
                 .padding(top = topBarHeight, bottom = bottomBarHeight)
                 .playerGestureHandler(
                     isGestureLocked = isLocked,
-                    isLongPressActive = if (isLocked) null else isLongPressActive,
+                    isLongPressActive = gestureState.value.isLongPressActive,
                     onSingleTap = {
-                        if (isLocked) {
-                            lockControlsVisible = !lockControlsVisible
-                        } else if (activeDialog == TrackDialogType.NONE) {
+                        if (activeDialog == TrackDialogType.NONE) {
                             controlsVisible = !controlsVisible
                             if (controlsVisible) resetHideTimer()
                         }
                     },
-                    onSeekGestureStart = if (isLocked) { {} } else {
-                        {
-                            doubleTapAccumulatedDelta = 0.0
-                            seekStartSec = viewModel.playbackProgress.value.positionSec
-                            seekAccumulatedDelta = 0.0
-                        }
+                    onSeekGestureStart = {
+                        gestureState.value = gestureState.value.copy(
+                            doubleTapAccumulatedDelta = 0.0,
+                            seekStartSec = viewModel.playbackProgress.value.positionSec,
+                            seekAccumulatedDelta = 0.0,
+                        )
                     },
-                    onSeekBy = if (isLocked) { _, _ -> } else { delta, source ->
-                        when (source) {
-                            SeekSource.DOUBLE_TAP -> {
-                                val currentIndicator = indicator
-                                val isCurrentDoubleTap = currentIndicator is GestureIndicator.Seek &&
-                                    currentIndicator.source == SeekSource.DOUBLE_TAP
-                                val isSameDirection = isCurrentDoubleTap && (
-                                    (delta > 0 && doubleTapAccumulatedDelta > 0) ||
-                                    (delta < 0 && doubleTapAccumulatedDelta < 0)
-                                )
-
-                                val anchorSec = when {
-                                    isSameDirection -> doubleTapStartSec
-                                    isCurrentDoubleTap -> (currentIndicator as GestureIndicator.Seek).targetPositionSec
-                                    else -> viewModel.playbackProgress.value.positionSec
-                                }
-                                doubleTapStartSec = anchorSec
-
-                                val nextAccumulated = if (isSameDirection) {
-                                    doubleTapAccumulatedDelta + delta
-                                } else {
-                                    delta
-                                }
-                                val durationSec = viewModel.playbackProgress.value.durationSec
-                                val rawTarget = anchorSec + nextAccumulated
-                                val target = if (durationSec > 0.0) {
-                                    rawTarget.coerceIn(0.0, durationSec)
-                                } else {
-                                    rawTarget.coerceAtLeast(0.0)
-                                }
-                                val effectiveDelta = target - anchorSec
-                                doubleTapAccumulatedDelta = effectiveDelta
-
-                                if (effectiveDelta != 0.0) {
-                                    indicator = GestureIndicator.Seek(
-                                        deltaSec = effectiveDelta,
-                                        targetPositionSec = target,
-                                        source = SeekSource.DOUBLE_TAP
-                                    )
-                                } else {
-                                    indicator = null
-                                }
-                                viewModel.seekTo(target)
-                            }
-                            SeekSource.SWIPE -> {
-                                doubleTapAccumulatedDelta = 0.0
-                                seekAccumulatedDelta += delta
-                                val target = (seekStartSec + seekAccumulatedDelta).coerceIn(0.0, viewModel.playbackProgress.value.durationSec)
-                                indicator = GestureIndicator.Seek(
-                                    deltaSec = target - seekStartSec,
-                                    targetPositionSec = target,
-                                    source = SeekSource.SWIPE
-                                )
-                                viewModel.seekBy(delta)
-                            }
-                        }
+                    onSeekBy = { delta, source ->
+                        handleSeekByGesture(delta, source, gestureState, viewModel)
                     },
-                    onSpeedChange = if (isLocked) { _ -> } else {
-                        {
-                            doubleTapAccumulatedDelta = 0.0
-                            viewModel.setSpeed(it.toDouble())
-                            if (isLongPressActive.value) {
-                                indicator = GestureIndicator.Speed(it)
-                            }
-                        }
+                    onSpeedChange = { speed ->
+                        val state = gestureState.value
+                        viewModel.setSpeed(speed.toDouble())
+                        gestureState.value = state.copy(
+                            doubleTapAccumulatedDelta = 0.0,
+                            indicator = if (state.isLongPressActive.value) GestureIndicator.Speed(speed) else state.indicator,
+                        )
                     },
-                    onZoomBy = if (isLocked) { _ -> } else {
-                        {
-                            doubleTapAccumulatedDelta = 0.0
-                            viewModel.zoomBy(it)
-                            if (indicator !is GestureIndicator.Zoom) {
-                                indicator = GestureIndicator.Zoom(1f)
-                            }
-                        }
+                    onZoomBy = { factor ->
+                        val state = gestureState.value
+                        viewModel.zoomBy(factor)
+                        gestureState.value = state.copy(
+                            doubleTapAccumulatedDelta = 0.0,
+                            indicator = if (state.indicator !is GestureIndicator.Zoom) GestureIndicator.Zoom(1f) else state.indicator,
+                        )
                     },
-                    onDoubleTap = if (isLocked) { {} } else {
-                        {
-                            controlsVisible = !controlsVisible
-                            if (controlsVisible) resetHideTimer()
-                        }
+                    onDoubleTap = {
+                        controlsVisible = !controlsVisible
+                        if (controlsVisible) resetHideTimer()
                     },
                     getCurrentSpeed = { viewModel.getCurrentSpeed() },
-                    onVolumeChange = if (isLocked) null else { level, max ->
-                        doubleTapAccumulatedDelta = 0.0
-                        indicator = GestureIndicator.Volume(level, max)
+                    onVolumeChange = { level, max ->
+                        gestureState.value = gestureState.value.copy(
+                            doubleTapAccumulatedDelta = 0.0,
+                            indicator = GestureIndicator.Volume(level, max),
+                        )
                     },
-                    onBrightnessChange = if (isLocked) null else { level ->
-                        doubleTapAccumulatedDelta = 0.0
-                        indicator = GestureIndicator.Brightness(level)
+                    onBrightnessChange = { level ->
+                        gestureState.value = gestureState.value.copy(
+                            doubleTapAccumulatedDelta = 0.0,
+                            indicator = GestureIndicator.Brightness(level),
+                        )
                     },
                 )
         )
@@ -344,7 +291,7 @@ fun PlayScreen(
             modifier = Modifier.align(Alignment.Center)
         ) {
             AnimatedVisibility(
-                visible = !isLocked && controlsVisible,
+                visible = controlsVisible,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -391,14 +338,14 @@ fun PlayScreen(
 
         // Overlay: Top app bar with back navigation and title
         AnimatedVisibility(
-            visible = !isLocked && controlsVisible,
+            visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
                 .onGloballyPositioned {
-                    if (!isLocked && controlsVisible) {
+                    if (controlsVisible) {
                         topBarHeight = with(density) { it.size.height.toDp() }
                     }
                 }
@@ -417,15 +364,12 @@ fun PlayScreen(
                     }
                 },
                 onAudioTrackClick = {
-                    hideJob.job?.cancel()
                     activeDialog = TrackDialogType.AUDIO
                 },
                 onSubtitleTrackClick = {
-                    hideJob.job?.cancel()
                     activeDialog = TrackDialogType.SUBTITLE
                 },
                 onMoreClick = {
-                    hideJob.job?.cancel()
                     activeDialog = TrackDialogType.MORE_OPTIONS
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -434,14 +378,14 @@ fun PlayScreen(
 
         // Overlay: Bottom app bar with seek bar
         AnimatedVisibility(
-            visible = !isLocked && controlsVisible,
+            visible = controlsVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .onGloballyPositioned {
-                    if (!isLocked && controlsVisible) {
+                    if (controlsVisible) {
                         bottomBarHeight = with(density) { it.size.height.toDp() }
                     }
                 }
@@ -452,12 +396,13 @@ fun PlayScreen(
                 displayModeFlow = viewModel.displayMode,
                 controlsVisible = controlsVisible,
                 onSeek = { pos ->
+                    isSeekBarDragging = false
                     viewModel.seekTo(pos)
                     controlsVisible = true
                     resetHideTimer()
                 },
                 onSeekStarted = {
-                    hideJob.job?.cancel()
+                    isSeekBarDragging = true
                 },
                 onRotateClick = {
                     viewModel.toggleOrientationOverride { configuration.orientation }
@@ -502,15 +447,15 @@ fun PlayScreen(
         val doubleTapSidePadding = pillarboxPadding + (visibleVideoWidth * 0.11f)
 
         GestureIndicatorHost(
-            indicator = if (isLocked) null else indicator,
+            indicator = gestureState.value.indicator,
             currentZoomFlow = viewModel.currentZoom,
             onDismissZoom = {
-                indicator = null
+                gestureState.value = gestureState.value.copy(indicator = null)
             },
             doubleTapSidePadding = doubleTapSidePadding
         )
         AudioTrackSheet(
-            visible = !isLocked && activeDialog == TrackDialogType.AUDIO,
+            visible = activeDialog == TrackDialogType.AUDIO,
             tracks = uiState.trackState.audioTracks,
             selectedTrackId = uiState.trackState.selectedAudioId,
             onSelect = { trackId ->
@@ -525,7 +470,7 @@ fun PlayScreen(
         )
 
         SubtitleTrackSheet(
-            visible = !isLocked && activeDialog == TrackDialogType.SUBTITLE,
+            visible = activeDialog == TrackDialogType.SUBTITLE,
             tracks = uiState.trackState.subtitleTracks,
             selectedTrackId = uiState.trackState.selectedSubtitleId,
             onSelect = { trackId ->
@@ -546,7 +491,7 @@ fun PlayScreen(
         )
 
         MoreOptionsSheet(
-            visible = !isLocked && activeDialog == TrackDialogType.MORE_OPTIONS,
+            visible = activeDialog == TrackDialogType.MORE_OPTIONS,
             onDismiss = {
                 activeDialog = TrackDialogType.NONE
                 resetHideTimer()
@@ -554,10 +499,9 @@ fun PlayScreen(
             isPipModeActive = isPipMode,
             onLockClick = {
                 isLocked = true
-                lockControlsVisible = false
                 controlsVisible = false
                 activeDialog = TrackDialogType.NONE
-                hideJob.job?.cancel()
+                gestureState.value = gestureState.value.copy(indicator = null)
             },
             onPipModeClick = {
                 activeDialog = TrackDialogType.NONE
@@ -570,54 +514,186 @@ fun PlayScreen(
             }
         )
 
-        // Overlay: Lock controls (badge + unlock)
-        AnimatedVisibility(
-            visible = isLocked && lockControlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+        LockOverlay(
+            isLocked = isLocked,
+            onUnlock = {
+                isLocked = false
+                controlsVisible = true
+                resetHideTimer()
+            }
+        )
+        }
+    }
+}
+
+private fun handleSeekByGesture(
+    delta: Double,
+    source: SeekSource,
+    gestureState: MutableState<GestureState>,
+    viewModel: PlayerViewModel,
+) {
+    val state = gestureState.value
+    val progress = viewModel.playbackProgress.value
+    when (source) {
+        SeekSource.DOUBLE_TAP -> {
+            val currentIndicator = state.indicator
+            val isCurrentDoubleTap = currentIndicator is GestureIndicator.Seek &&
+                currentIndicator.source == SeekSource.DOUBLE_TAP
+            val isSameDirection = isCurrentDoubleTap && (
+                (delta > 0 && state.doubleTapAccumulatedDelta > 0) ||
+                (delta < 0 && state.doubleTapAccumulatedDelta < 0)
+            )
+
+            val anchorSec = when {
+                isSameDirection -> state.doubleTapStartSec
+                isCurrentDoubleTap -> (currentIndicator as GestureIndicator.Seek).targetPositionSec
+                else -> progress.positionSec
+            }
+
+            val nextAccumulated = if (isSameDirection) {
+                state.doubleTapAccumulatedDelta + delta
+            } else {
+                delta
+            }
+            val durationSec = progress.durationSec
+            val rawTarget = anchorSec + nextAccumulated
+            val target = if (durationSec > 0.0) {
+                rawTarget.coerceIn(0.0, durationSec)
+            } else {
+                rawTarget.coerceAtLeast(0.0)
+            }
+            val effectiveDelta = target - anchorSec
+
+            gestureState.value = state.copy(
+                doubleTapStartSec = anchorSec,
+                doubleTapAccumulatedDelta = effectiveDelta,
+                indicator = if (effectiveDelta != 0.0) {
+                    GestureIndicator.Seek(
+                        deltaSec = effectiveDelta,
+                        targetPositionSec = target,
+                        source = SeekSource.DOUBLE_TAP,
+                    )
+                } else {
+                    null
+                },
+            )
+            viewModel.seekTo(target)
+        }
+        SeekSource.SWIPE -> {
+            val nextAccumulated = state.seekAccumulatedDelta + delta
+            val target = (state.seekStartSec + nextAccumulated).coerceIn(0.0, progress.durationSec)
+            gestureState.value = state.copy(
+                doubleTapAccumulatedDelta = 0.0,
+                seekAccumulatedDelta = nextAccumulated,
+                indicator = GestureIndicator.Seek(
+                    deltaSec = target - state.seekStartSec,
+                    targetPositionSec = target,
+                    source = SeekSource.SWIPE,
+                ),
+            )
+            viewModel.seekBy(delta)
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.LockOverlay(
+    isLocked: Boolean,
+    onUnlock: () -> Unit,
+) {
+    var lockControlsVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isLocked) {
+        if (isLocked) {
+            lockControlsVisible = false
+        }
+    }
+
+    BackHandler(enabled = isLocked) {
+    }
+
+    if (isLocked) {
+        Box(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 24.dp)
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.5f))
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = "Locked",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Locked",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
-                        )
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = true)
+                        down.consume()
+                        val slop = viewConfiguration.touchSlop
+                        var isTap = true
+                        var totalMove = 0f
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } > 1) {
+                                isTap = false
+                            }
+                            var anyPressed = false
+                            for (change in event.changes) {
+                                if (change.pressed) {
+                                    anyPressed = true
+                                    totalMove += (change.position - change.previousPosition).getDistance()
+                                    if (totalMove > slop) isTap = false
+                                }
+                                change.consume()
+                            }
+                            if (!anyPressed) {
+                                val upMillis = event.changes.firstOrNull { it.id == down.id }?.uptimeMillis
+                                    ?: down.uptimeMillis
+                                if (isTap && upMillis - down.uptimeMillis <= viewConfiguration.longPressTimeoutMillis) {
+                                    lockControlsVisible = !lockControlsVisible
+                                }
+                                break
+                            }
+                        }
                     }
                 }
-
-                SlideToUnlock(
-                    onUnlock = {
-                        isLocked = false
-                        lockControlsVisible = false
-                        controlsVisible = true
-                        resetHideTimer()
+        ) {
+            AnimatedVisibility(
+                visible = lockControlsVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 24.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "Locked",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Locked",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                        }
                     }
-                )
+
+                    SlideToUnlock(
+                        onUnlock = {
+                            lockControlsVisible = false
+                            onUnlock()
+                        }
+                    )
+                }
             }
-        }
         }
     }
 }
@@ -702,5 +778,3 @@ private fun BoxScope.GestureIndicatorHost(
         modifier = modifier
     )
 }
-
-private class JobHolder(var job: Job? = null)

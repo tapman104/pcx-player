@@ -633,3 +633,33 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 - MpvEngine: remove pre-seek `invalidateProgressThrottle()` calls from `seekTo` and `seekBy`
 - PlayerViewModel: separate position restoration (gated on `durationSec > 0.0`) from per-video audio/subtitle track restoration, fold saved track overrides into the audio/subtitle `distinctUntilChanged` collectors, and collect `playbackProgress` directly for periodic Room saves without per-tick `combine`/`Triple` allocations
 - Tests: update `EngineEventHandlerTest`, `MpvEngineTest`, and `PlaybackStateTest` for seek-gated progress throttling
+
+
+
+**08.12.2026
+
+*fix(player): fix track/progress state tracking and simplify playback UI
+
+- PlayerViewModel:
+  - Replace per-track restore flags with TrackRestoreTracker and unify
+    audio/subtitle restoration in restoreTrack()
+  - Prevent delayed DB restore from overriding manual track selections by
+    setting userSelected only on explicit user actions and guarding
+    restoreTrack() against it without blocking late track-list confirmation
+  - Consolidate progress persistence into saveCurrentProgress() and update
+    lastSavedPositionSec only after updatePosition() completes so failed
+    writes can be retried
+- EngineEventHandler:
+  - Deduplicate geometry/progress reset helpers and aid/sid track selection
+    handling via handleTrackSelection()
+- MpvEngine:
+  - Simplify flushPending() and destroy() surface/pending-file state handling
+- PlayScreen:
+  - Replace JobHolder auto-hide timer with a single LaunchedEffect driven by
+    controls, playback, dialog, gesture, and seekbar-drag state
+  - Group gesture state into GestureState and extract handleSeekByGesture()
+    and LockOverlay
+- Tests (EngineEventHandlerTest, MpvEngineTest, PlaybackStateTest):
+  - Add coverage for aid/sid independence, reset(), surface-attach pending
+    file sync, and position/track restore, deduplication, stale-load
+    isolation, and late track-list re-application

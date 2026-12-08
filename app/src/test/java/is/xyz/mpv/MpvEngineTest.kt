@@ -1263,4 +1263,59 @@ class MpvEngineTest {
 
         engine.destroy()
     }
+
+    @Test
+    fun flushPending_doesNotLoadFile_whenSurfaceNotAttached() {
+        val eventHandler = EngineEventHandler()
+        val context = createTestContext()
+        val engine = MpvEngine(context, eventHandler)
+        val testFile = "/storage/emulated/0/Movies/pending_without_surface.mkv"
+
+        // Queue file before initialization while no surface exists
+        engine.playFile(testFile)
+        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+
+        assertEquals(EngineStatus.Ready, engine.status.value)
+        assertFalse(engine.isSurfaceAttached)
+        assertTrue("No loadfile command should be issued without a surface", MPVLib.loadedFiles.isEmpty())
+        assertTrue(
+            "No loadfile command should appear in executedCommands",
+            MPVLib.executedCommands.none { it.firstOrNull() == "loadfile" },
+        )
+
+        // Attaching a surface afterward proves initialize() did not consume/discard the pending file
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        engine.onSurfaceCreated(surface)
+        assertEquals(listOf(testFile), MPVLib.loadedFiles)
+
+        engine.destroy()
+    }
+
+    @Test
+    fun playFile_syncsAfterAttach() {
+        val eventHandler = EngineEventHandler()
+        val context = createTestContext()
+        val engine = MpvEngine(context, eventHandler)
+        val testFile = "/storage/emulated/0/Movies/sync_after_attach.mkv"
+
+        engine.playFile(testFile)
+        assertNull("Pending playFile must clear pause state to null before load", eventHandler.trackState.value.isPaused)
+
+        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+        assertTrue(MPVLib.loadedFiles.isEmpty())
+        assertNull("Pause state must remain undetermined before surface attachment", eventHandler.trackState.value.isPaused)
+
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        engine.onSurfaceCreated(surface)
+
+        assertEquals(listOf(testFile), MPVLib.loadedFiles)
+        assertEquals(1, MPVLib.executedCommands.count { it.firstOrNull() == "loadfile" })
+        assertEquals(
+            "Pause state after attach must reflect fake MPV pause property",
+            MPVLib.getPropertyBoolean("pause"),
+            eventHandler.trackState.value.isPaused,
+        )
+
+        engine.destroy()
+    }
 }

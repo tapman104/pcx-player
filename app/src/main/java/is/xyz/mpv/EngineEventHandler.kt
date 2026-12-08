@@ -215,22 +215,15 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     /** Reset geometry when a new file starts loading, so stale dims aren't briefly reused. */
     fun clearGeometry() {
-        val reset = VideoGeometry()
         synchronized(lock) {
-            currentGeometry = reset
-            _videoGeometry.value = reset
+            clearGeometryLocked()
         }
     }
 
     /** Reset progress when a new file starts loading. */
     fun clearProgress() {
-        val reset = PlaybackProgress(0.0, 0.0)
         synchronized(lock) {
-            currentPositionSec = 0.0
-            currentDurationSec = 0.0
-            lastEmitMs = null
-            isSeeking = false
-            _playbackProgress.value = reset
+            clearProgressLocked()
         }
     }
 
@@ -238,14 +231,23 @@ class EngineEventHandler : MPVLib.EventObserver {
         Log.d(TAG, "Resetting track, geometry, and playback state")
         _trackState.value = TrackState()
         synchronized(lock) {
-            currentGeometry = VideoGeometry()
-            currentPositionSec = 0.0
-            currentDurationSec = 0.0
-            lastEmitMs = null
-            isSeeking = false
-            _videoGeometry.value = VideoGeometry()
-            _playbackProgress.value = PlaybackProgress()
+            clearGeometryLocked()
+            clearProgressLocked()
         }
+    }
+
+    private fun clearGeometryLocked() {
+        val reset = VideoGeometry()
+        currentGeometry = reset
+        _videoGeometry.value = reset
+    }
+
+    private fun clearProgressLocked() {
+        currentPositionSec = 0.0
+        currentDurationSec = 0.0
+        lastEmitMs = null
+        isSeeking = false
+        _playbackProgress.value = PlaybackProgress()
     }
 
     fun syncPauseState(isPaused: Boolean) {
@@ -298,30 +300,28 @@ class EngineEventHandler : MPVLib.EventObserver {
     }
 
     private fun handleAid(value: String) {
-        val audioId = value.toIntOrNull() // "no" or invalid becomes null
-        Log.d(TAG, "Audio track changed (aid): raw='$value', resolvedId=$audioId")
-        _trackState.update { current ->
-            val updatedAudio = current.audioTracks.map { track ->
-                track.copy(isSelected = (audioId != null && track.id == audioId))
-            }
-            current.copy(
-                audioTracks = updatedAudio,
-                selectedAudioId = audioId,
-            )
-        }
+        handleTrackSelection(TrackType.Audio, value)
     }
 
     private fun handleSid(value: String) {
-        val subId = value.toIntOrNull() // "no" or invalid becomes null
-        Log.d(TAG, "Subtitle track changed (sid): raw='$value', resolvedId=$subId")
+        handleTrackSelection(TrackType.Subtitle, value)
+    }
+
+    private fun handleTrackSelection(type: TrackType, value: String) {
+        val trackId = value.toIntOrNull() // "no" or invalid becomes null
+        val label = if (type == TrackType.Audio) "Audio track changed (aid)" else "Subtitle track changed (sid)"
+        Log.d(TAG, "$label: raw='$value', resolvedId=$trackId")
         _trackState.update { current ->
-            val updatedSubs = current.subtitleTracks.map { track ->
-                track.copy(isSelected = (subId != null && track.id == subId))
+            when (type) {
+                TrackType.Audio -> current.copy(
+                    audioTracks = current.audioTracks.map { it.copy(isSelected = trackId != null && it.id == trackId) },
+                    selectedAudioId = trackId,
+                )
+                TrackType.Subtitle -> current.copy(
+                    subtitleTracks = current.subtitleTracks.map { it.copy(isSelected = trackId != null && it.id == trackId) },
+                    selectedSubtitleId = trackId,
+                )
             }
-            current.copy(
-                subtitleTracks = updatedSubs,
-                selectedSubtitleId = subId,
-            )
         }
     }
 

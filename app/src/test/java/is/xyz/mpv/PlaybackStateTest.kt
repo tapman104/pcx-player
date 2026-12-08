@@ -5,13 +5,17 @@ import android.content.ContextWrapper
 import `is`.xyz.mpv.feature.room.PlaybackStateDao
 import `is`.xyz.mpv.feature.room.PlaybackStateEntity
 import `is`.xyz.mpv.feature.room.PlaybackStateRepository
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -24,10 +28,19 @@ class PlaybackStateTest {
 
     private class FakePlaybackStateDao : PlaybackStateDao {
         private val store = mutableMapOf<String, PlaybackStateEntity>()
+        private val readGates = mutableMapOf<String, CompletableDeferred<Unit>>()
+        private val readStarted = mutableMapOf<String, CompletableDeferred<Unit>>()
+        private val readCompleted = mutableMapOf<String, CompletableDeferred<Unit>>()
         var upsertCount: Int = 0
             private set
 
-        override suspend fun getById(videoPath: String): PlaybackStateEntity? = store[videoPath]
+        override suspend fun getById(videoPath: String): PlaybackStateEntity? {
+            readStarted.remove(videoPath)?.complete(Unit)
+            readGates.remove(videoPath)?.await()
+            val result = store[videoPath]
+            readCompleted.remove(videoPath)?.complete(Unit)
+            return result
+        }
 
         override suspend fun upsert(state: PlaybackStateEntity) {
             upsertCount++
@@ -36,6 +49,16 @@ class PlaybackStateTest {
 
         fun seed(state: PlaybackStateEntity) {
             store[state.videoPath] = state
+        }
+
+        fun gateRead(videoPath: String): Triple<CompletableDeferred<Unit>, CompletableDeferred<Unit>, CompletableDeferred<Unit>> {
+            val started = CompletableDeferred<Unit>()
+            val gate = CompletableDeferred<Unit>()
+            val completed = CompletableDeferred<Unit>()
+            readStarted[videoPath] = started
+            readGates[videoPath] = gate
+            readCompleted[videoPath] = completed
+            return Triple(started, gate, completed)
         }
     }
 
@@ -393,6 +416,560 @@ class PlaybackStateTest {
             MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
             assertEquals(35.0, viewModel.playbackProgress.value.positionSec, 0.001)
         } finally {
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun doesNotRestorePosition_whenSavedPositionIsZero() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val path = "/storage/emulated/0/Movies/zero_pos.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(PlaybackStateEntity(videoPath = path, positionSec = 0.0, audioTrackId = 2))
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.executedCommands.clear()
+
+            viewModel.loadFile(path)
+            MPVLib.eventProperty("duration", 120.0)
+            // Wait until Loaded state is processed (proven by saved audioTrackId=2 being applied)
+            waitUntil { MPVLib.getPropertyString("aid") == "2" }
+
+            assertTrue(
+                "No seek command should be issued when saved position is 0.0",
+                MPVLib.executedCommands.none { it.firstOrNull() == "seek" },
+            )
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun restoresPosition_whenSavedPositionIsPositive() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val path = "/storage/emulated/0/Movies/positive_pos.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(PlaybackStateEntity(videoPath = path, positionSec = 75.5))
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.executedCommands.clear()
+
+            viewModel.loadFile(path)
+
+            waitUntil {
+                MPVLib.executedCommands.any { it == listOf("seek", "75.5", "absolute") }
+            }
+            assertEquals(
+                "Expected exactly one absolute seek to saved position 75.5",
+                1,
+                MPVLib.executedCommands.count { it == listOf("seek", "75.5", "absolute") },
+            )
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun restoreTrack_doesNotOverrideUserSelection() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        prefsRepo.setPreferredAudioLang("ja")
+        prefsRepo.setPreferredSubtitleLang("fr")
+
+        val pathWithSavedTracks = "/storage/emulated/0/Movies/user_override_saved.mkv"
+        val pathWithGlobalPrefs = "/storage/emulated/0/Movies/user_override_global.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(
+                PlaybackStateEntity(
+                    videoPath = pathWithSavedTracks,
+                    positionSec = 15.0,
+                    audioTrackId = 2,
+                    subtitleTrackId = 4,
+                )
+            )
+            seed(
+                PlaybackStateEntity(
+                    videoPath = pathWithGlobalPrefs,
+                    positionSec = 15.0,
+                    audioTrackId = null,
+                    subtitleTrackId = null,
+                )
+            )
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+            val trackListNode = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                    createTrackMap(id = 2, type = "audio", lang = "jpn", selected = false),
+                    createTrackMap(id = 5, type = "audio", lang = "fra", selected = false),
+                    createTrackMap(id = 3, type = "sub", lang = "spa", selected = true),
+                    createTrackMap(id = 4, type = "sub", lang = "fra", selected = false),
+                    createTrackMap(id = 6, type = "sub", lang = "deu", selected = false),
+                )
+            )
+
+            // Part 1: Saved per-video tracks apply on load, then user selects 5/6 BEFORE track-list arrives.
+            // Late track-list arrival must not re-apply saved tracks 2/4.
+            viewModel.loadFile(pathWithSavedTracks)
+            waitUntil {
+                MPVLib.getPropertyString("aid") == "2" && MPVLib.getPropertyString("sid") == "4"
+            }
+            viewModel.selectAudioTrack(5)
+            viewModel.selectSubtitleTrack(6)
+            MPVLib.eventProperty("aid", "5")
+            MPVLib.eventProperty("sid", "6")
+            MPVLib.eventProperty("track-list", trackListNode)
+            withTimeout(2000) {
+                viewModel.trackState.first {
+                    it.audioTracks.size == 3 && it.selectedAudioId == 5 && it.selectedSubtitleId == 6
+                }
+            }
+            assertEquals("5", MPVLib.getPropertyString("aid"))
+            assertEquals("6", MPVLib.getPropertyString("sid"))
+
+            // Part 2: Without saved track overrides, manual selection must not be overridden when
+            // global preferred languages actually change ("ja"/"fr" -> "en"/"es") and track-list updates.
+            viewModel.loadFile(pathWithGlobalPrefs)
+            MPVLib.eventProperty("track-list", trackListNode)
+            waitUntil {
+                MPVLib.getPropertyString("aid") == "2" && MPVLib.getPropertyString("sid") == "4"
+            }
+
+            viewModel.selectAudioTrack(5)
+            viewModel.selectSubtitleTrack(6)
+            MPVLib.eventProperty("aid", "5")
+            MPVLib.eventProperty("sid", "6")
+
+            viewModel.commitAudioLang("en")
+            viewModel.commitSubtitleLang("es")
+            withTimeout(2000) {
+                viewModel.preferredAudioLang.first { it == "en" }
+                viewModel.preferredSubtitleLang.first { it == "es" }
+            }
+            MPVLib.eventProperty("track-list", trackListNode)
+            withTimeout(2000) {
+                viewModel.trackState.first { it.selectedAudioId == 5 && it.selectedSubtitleId == 6 }
+            }
+
+            assertEquals("5", MPVLib.getPropertyString("aid"))
+            assertEquals("6", MPVLib.getPropertyString("sid"))
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun restoreTrack_appliesOncePerLoadId() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val pathA = "/storage/emulated/0/Movies/load_a.mkv"
+        val pathB = "/storage/emulated/0/Movies/load_b.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(PlaybackStateEntity(videoPath = pathA, audioTrackId = 2))
+            seed(PlaybackStateEntity(videoPath = pathB, audioTrackId = 3))
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.setPropertyStringCalls.clear()
+
+            // First load restores audio track 2 once
+            viewModel.loadFile(pathA)
+            waitUntil { MPVLib.setPropertyStringCalls.any { it == ("aid" to "2") } }
+            assertEquals(1, MPVLib.setPropertyStringCalls.count { it == ("aid" to "2") })
+
+            // Confirm tracks with track 2 already selected, then emit repeated track updates for same load
+            val tracksAWith2Selected = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = false),
+                    createTrackMap(id = 2, type = "audio", lang = "jpn", selected = true),
+                )
+            )
+            MPVLib.eventProperty("aid", "2")
+            MPVLib.eventProperty("track-list", tracksAWith2Selected)
+            MPVLib.eventProperty("aid", "1")
+            MPVLib.eventProperty("track-list", tracksAWith2Selected)
+            withTimeout(2000) {
+                viewModel.trackState.first { it.audioTracks.size == 2 && it.selectedAudioId == 1 }
+            }
+
+            assertEquals(
+                "Restoration must be applied only once across repeated emissions for the same loadId",
+                1,
+                MPVLib.setPropertyStringCalls.count { it == ("aid" to "2") },
+            )
+
+            // Genuinely new load triggers track restoration again for the new loadId
+            viewModel.loadFile(pathB)
+            waitUntil { MPVLib.getPropertyString("aid") == "3" }
+            assertEquals(1, MPVLib.setPropertyStringCalls.count { it == ("aid" to "3") })
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun saveCurrentProgress_doesNotSaveWhenPositionUnchanged() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val fakeDao = FakePlaybackStateDao()
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var fakeWallClockMs = 0L
+        var fakeEventClockMs = 0L
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        ).apply {
+            nowMsProvider = { fakeWallClockMs }
+            eventHandler.nowMsProvider = { fakeEventClockMs }
+        }
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            val pathA = "/storage/emulated/0/Movies/unchanged_pos.mkv"
+            val pathB = "/storage/emulated/0/Movies/next_pos.mkv"
+
+            viewModel.loadFile(pathA)
+            MPVLib.eventProperty("pause", false)
+            waitUntil { viewModel.uiState.value.isPlaying == true }
+
+            // First save at 45.0s after 30s interval
+            fakeWallClockMs = 30_000L
+            fakeEventClockMs = 200L
+            MPVLib.eventProperty("time-pos", 45.0)
+            waitUntil { fakeDao.upsertCount == 1 }
+            assertEquals(45.0, fakeDao.getById(pathA)?.positionSec ?: 0.0, 0.001)
+
+            // Subsequent periodic trigger after another 30s with unchanged position (distinct Flow emission via duration)
+            fakeWallClockMs = 60_000L
+            fakeEventClockMs = 400L
+            MPVLib.eventProperty("duration", 120.0)
+            withTimeout(2000) { viewModel.playbackProgress.first { it.durationSec == 120.0 } }
+            assertEquals(1, fakeDao.upsertCount)
+
+            // Unthrottled flush on loadFile() with the same unchanged position must also not save again
+            viewModel.loadFile(pathB)
+            withTimeout(2000) { viewModel.uiState.first { it.isPlaying == null } }
+            assertEquals(1, fakeDao.upsertCount)
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun loadFile_doesNotApplyPreviousFileRestore_whenNewFileLoads() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val pathA = "/storage/emulated/0/Movies/stale_a.mkv"
+        val pathB = "/storage/emulated/0/Movies/active_b.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(
+                PlaybackStateEntity(
+                    videoPath = pathA,
+                    positionSec = 111.5,
+                    audioTrackId = 2,
+                    subtitleTrackId = 4,
+                )
+            )
+            seed(
+                PlaybackStateEntity(
+                    videoPath = pathB,
+                    positionSec = 222.5,
+                    audioTrackId = 3,
+                    subtitleTrackId = 5,
+                )
+            )
+        }
+        val (startedA, gateA, completedA) = fakeDao.gateRead(pathA)
+        val (startedB, gateB, completedB) = fakeDao.gateRead(pathB)
+
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.executedCommands.clear()
+            MPVLib.setPropertyStringCalls.clear()
+
+            // 1-2. Start loading file A while its repository response remains suspended
+            viewModel.loadFile(pathA)
+            withTimeout(2000) { startedA.await() }
+
+            // Emit MPV events for file A while its restoration is still pending
+            val tracksA = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                    createTrackMap(id = 2, type = "audio", lang = "jpn", selected = false),
+                    createTrackMap(id = 1, type = "sub", lang = "eng", selected = true),
+                    createTrackMap(id = 4, type = "sub", lang = "fre", selected = false),
+                )
+            )
+            MPVLib.eventProperty("duration", 300.0)
+            MPVLib.eventProperty("aid", "1")
+            MPVLib.eventProperty("sid", "1")
+            MPVLib.eventProperty("track-list", tracksA)
+
+            // 3. Start loading file B before file A's restoration completes
+            viewModel.loadFile(pathB)
+            withTimeout(2000) { startedB.await() }
+            assertTrue(MPVLib.executedCommands.none { it.firstOrNull() == "seek" })
+            assertTrue(MPVLib.setPropertyStringCalls.none { it.first == "aid" || it.first == "sid" })
+
+            // 4. Complete file A's repository response after B is already active -> must be ignored
+            gateA.complete(Unit)
+            withTimeout(2000) { completedA.await() }
+            assertTrue(MPVLib.executedCommands.none { it.firstOrNull() == "seek" })
+            assertTrue(MPVLib.setPropertyStringCalls.none { it.first == "aid" || it.first == "sid" })
+
+            // 5. Complete file B's repository response -> only B's saved state is applied
+            gateB.complete(Unit)
+            withTimeout(2000) { completedB.await() }
+            waitUntil {
+                MPVLib.executedCommands.any { it == listOf("seek", "222.5", "absolute") } &&
+                    MPVLib.getPropertyString("aid") == "3" &&
+                    MPVLib.getPropertyString("sid") == "5"
+            }
+
+            // 6. Emit MPV events for file B (including tracks matching A's IDs 2 & 4 as well as B's 3 & 5)
+            val tracksB = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                    createTrackMap(id = 2, type = "audio", lang = "jpn", selected = false),
+                    createTrackMap(id = 3, type = "audio", lang = "spa", selected = false),
+                    createTrackMap(id = 1, type = "sub", lang = "eng", selected = true),
+                    createTrackMap(id = 4, type = "sub", lang = "fre", selected = false),
+                    createTrackMap(id = 5, type = "sub", lang = "ger", selected = false),
+                )
+            )
+            MPVLib.eventProperty("duration", 500.0)
+            MPVLib.eventProperty("aid", "1")
+            MPVLib.eventProperty("sid", "1")
+            MPVLib.eventProperty("track-list", tracksB)
+            waitUntil {
+                MPVLib.executedCommands.count { it == listOf("seek", "222.5", "absolute") } == 2 &&
+                    MPVLib.setPropertyStringCalls.count { it == ("aid" to "3") } == 2 &&
+                    MPVLib.setPropertyStringCalls.count { it == ("sid" to "5") } == 2
+            }
+            MPVLib.eventProperty("aid", "3")
+            MPVLib.eventProperty("sid", "5")
+            MPVLib.eventProperty("time-pos", 222.5)
+
+            // 7. Verify A's stale state was never applied and B's state was applied with exact commands & counts
+            assertEquals(
+                listOf(
+                    listOf("seek", "222.5", "absolute"),
+                    listOf("seek", "222.5", "absolute"),
+                ),
+                MPVLib.executedCommands.filter { it.firstOrNull() == "seek" },
+            )
+            assertEquals(
+                listOf("3", "3"),
+                MPVLib.setPropertyStringCalls.filter { it.first == "aid" }.map { it.second },
+            )
+            assertEquals(
+                listOf("5", "5"),
+                MPVLib.setPropertyStringCalls.filter { it.first == "sid" }.map { it.second },
+            )
+            assertEquals("3", MPVLib.getPropertyString("aid"))
+            assertEquals("5", MPVLib.getPropertyString("sid"))
+            assertEquals(3, viewModel.trackState.value.selectedAudioId)
+            assertEquals(5, viewModel.trackState.value.selectedSubtitleId)
+        } finally {
+            gateA.complete(Unit)
+            gateB.complete(Unit)
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun restoreTrack_appliesSavedSelection_whenTrackListArrivesLate() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val pathA = "/storage/emulated/0/Movies/late_tracks_a.mkv"
+        val pathB = "/storage/emulated/0/Movies/late_tracks_b.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(
+                PlaybackStateEntity(
+                    videoPath = pathA,
+                    audioTrackId = 2,
+                    subtitleTrackId = 4,
+                )
+            )
+            seed(
+                PlaybackStateEntity(
+                    videoPath = pathB,
+                    audioTrackId = 3,
+                    subtitleTrackId = 5,
+                )
+            )
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.setPropertyStringCalls.clear()
+
+            // 1-2. Load file A and allow saved playback state to load before any track-list arrives
+            viewModel.loadFile(pathA)
+            waitUntil {
+                MPVLib.setPropertyStringCalls.any { it == ("aid" to "2") } &&
+                    MPVLib.setPropertyStringCalls.any { it == ("sid" to "4") }
+            }
+            assertEquals(1, MPVLib.setPropertyStringCalls.count { it == ("aid" to "2") })
+            assertEquals(1, MPVLib.setPropertyStringCalls.count { it == ("sid" to "4") })
+
+            // 3. Simulate MPV initially selecting default tracks 1/1 before track-list arrives
+            MPVLib.eventProperty("aid", "1")
+            MPVLib.eventProperty("sid", "1")
+            withTimeout(2000) {
+                viewModel.trackState.first { it.selectedAudioId == 1 && it.selectedSubtitleId == 1 }
+            }
+
+            // 4-5. Emit track-list only after playback restoration completed; saved selections must re-apply
+            val tracksA = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                    createTrackMap(id = 2, type = "audio", lang = "jpn", selected = false),
+                    createTrackMap(id = 1, type = "sub", lang = "eng", selected = true),
+                    createTrackMap(id = 4, type = "sub", lang = "fre", selected = false),
+                )
+            )
+            MPVLib.eventProperty("track-list", tracksA)
+            waitUntil {
+                MPVLib.getPropertyString("aid") == "2" &&
+                    MPVLib.getPropertyString("sid") == "4" &&
+                    MPVLib.setPropertyStringCalls.count { it == ("aid" to "2") } == 2 &&
+                    MPVLib.setPropertyStringCalls.count { it == ("sid" to "4") } == 2
+            }
+            MPVLib.eventProperty("aid", "2")
+            MPVLib.eventProperty("sid", "4")
+            withTimeout(2000) {
+                viewModel.trackState.first { it.selectedAudioId == 2 && it.selectedSubtitleId == 4 }
+            }
+            assertEquals("2", MPVLib.getPropertyString("aid"))
+            assertEquals("4", MPVLib.getPropertyString("sid"))
+
+            // 6-7. Emit repeated track-list and selection events for the same load; must not re-apply
+            val tracksARepeated = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                    createTrackMap(id = 2, type = "audio", lang = "jpn", selected = false),
+                    createTrackMap(id = 5, type = "audio", lang = "spa", selected = false),
+                    createTrackMap(id = 1, type = "sub", lang = "eng", selected = true),
+                    createTrackMap(id = 4, type = "sub", lang = "fre", selected = false),
+                    createTrackMap(id = 6, type = "sub", lang = "ger", selected = false),
+                )
+            )
+            MPVLib.eventProperty("track-list", tracksA)
+            MPVLib.eventProperty("track-list", tracksARepeated)
+            MPVLib.eventProperty("aid", "1")
+            MPVLib.eventProperty("sid", "1")
+            MPVLib.eventProperty("track-list", tracksARepeated)
+            MPVLib.eventProperty("aid", "2")
+            MPVLib.eventProperty("sid", "4")
+            withTimeout(2000) {
+                viewModel.trackState.first {
+                    it.audioTracks.size == 3 &&
+                        it.subtitleTracks.size == 3 &&
+                        it.selectedAudioId == 2 &&
+                        it.selectedSubtitleId == 4
+                }
+            }
+            assertEquals(2, MPVLib.setPropertyStringCalls.count { it == ("aid" to "2") })
+            assertEquals(2, MPVLib.setPropertyStringCalls.count { it == ("sid" to "4") })
+            assertEquals("2", MPVLib.getPropertyString("aid"))
+            assertEquals("4", MPVLib.getPropertyString("sid"))
+
+            // Verify a new file load performs its own restoration independently
+            viewModel.loadFile(pathB)
+            waitUntil {
+                MPVLib.setPropertyStringCalls.any { it == ("aid" to "3") } &&
+                    MPVLib.setPropertyStringCalls.any { it == ("sid" to "5") }
+            }
+            MPVLib.eventProperty("aid", "1")
+            MPVLib.eventProperty("sid", "1")
+            val tracksB = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                    createTrackMap(id = 3, type = "audio", lang = "jpn", selected = false),
+                    createTrackMap(id = 1, type = "sub", lang = "eng", selected = true),
+                    createTrackMap(id = 5, type = "sub", lang = "fre", selected = false),
+                )
+            )
+            MPVLib.eventProperty("track-list", tracksB)
+            waitUntil {
+                MPVLib.setPropertyStringCalls.count { it == ("aid" to "3") } == 2 &&
+                    MPVLib.setPropertyStringCalls.count { it == ("sid" to "5") } == 2
+            }
+            assertEquals("3", MPVLib.getPropertyString("aid"))
+            assertEquals("5", MPVLib.getPropertyString("sid"))
+            assertEquals(2, MPVLib.setPropertyStringCalls.count { it == ("aid" to "2") })
+            assertEquals(2, MPVLib.setPropertyStringCalls.count { it == ("sid" to "4") })
+        } finally {
+            testScope.cancel()
             viewModel.engine.destroy()
         }
     }

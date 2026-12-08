@@ -805,4 +805,93 @@ class EngineEventHandlerTest {
         assertEquals(6, emissions.size)
         assertEquals(PlaybackProgress(30.2, 200.0), emissions.last())
     }
+
+    @Test
+    fun handleAid_and_handleSid_produceIndependentTrackState() {
+        val handler = EngineEventHandler()
+        val trackListNode = MPVNode.ArrayNode(
+            arrayOf(
+                createTrackMap(id = 1, type = "audio", lang = "eng", title = "English", selected = true),
+                createTrackMap(id = 2, type = "audio", lang = "jpn", title = "Japanese", selected = false),
+                createTrackMap(id = 3, type = "sub", lang = "eng", title = "English Sub", selected = true),
+                createTrackMap(id = 4, type = "sub", lang = "spa", title = "Spanish Sub", selected = false),
+            )
+        )
+
+        handler.eventProperty("track-list", trackListNode)
+        assertEquals(1, handler.trackState.value.selectedAudioId)
+        assertEquals(3, handler.trackState.value.selectedSubtitleId)
+
+        // Updating aid must update audio selection without altering subtitle selection
+        handler.eventProperty("aid", "2")
+        val afterAid = handler.trackState.value
+        assertEquals(2, afterAid.selectedAudioId)
+        assertFalse(afterAid.audioTracks[0].isSelected)
+        assertTrue(afterAid.audioTracks[1].isSelected)
+        assertEquals(3, afterAid.selectedSubtitleId)
+        assertTrue(afterAid.subtitleTracks[0].isSelected)
+        assertFalse(afterAid.subtitleTracks[1].isSelected)
+
+        // Updating sid must update subtitle selection without altering audio selection
+        handler.eventProperty("sid", "4")
+        val afterSid = handler.trackState.value
+        assertEquals(4, afterSid.selectedSubtitleId)
+        assertFalse(afterSid.subtitleTracks[0].isSelected)
+        assertTrue(afterSid.subtitleTracks[1].isSelected)
+        assertEquals(2, afterSid.selectedAudioId)
+        assertFalse(afterSid.audioTracks[0].isSelected)
+        assertTrue(afterSid.audioTracks[1].isSelected)
+
+        // Disabling subtitles via sid="no" must preserve selected audio track
+        handler.eventProperty("sid", "no")
+        val afterSidOff = handler.trackState.value
+        assertNull(afterSidOff.selectedSubtitleId)
+        assertTrue(afterSidOff.subtitleTracks.none { it.isSelected })
+        assertEquals(2, afterSidOff.selectedAudioId)
+        assertTrue(afterSidOff.audioTracks[1].isSelected)
+    }
+
+    @Test
+    fun reset_clearsTrackGeometryAndProgress() {
+        val handler = EngineEventHandler()
+        val trackListNode = MPVNode.ArrayNode(
+            arrayOf(
+                createTrackMap(id = 1, type = "audio", lang = "eng", selected = true),
+                createTrackMap(id = 2, type = "sub", lang = "spa", selected = true),
+            )
+        )
+
+        handler.eventProperty("track-list", trackListNode)
+        handler.eventProperty("aid", "1")
+        handler.eventProperty("sid", "2")
+        handler.eventProperty("pause", false)
+        handler.eventProperty("media-title", "Sample Movie")
+        handler.eventProperty("width", 1920L)
+        handler.eventProperty("height", 1080L)
+        handler.eventProperty("video-rotate", 90L)
+        handler.eventProperty("duration", 600.0)
+        handler.eventProperty("time-pos", 123.4)
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+
+        assertFalse(handler.trackState.value.audioTracks.isEmpty())
+        assertEquals(1, handler.trackState.value.selectedAudioId)
+        assertEquals(2, handler.trackState.value.selectedSubtitleId)
+        assertEquals(false, handler.trackState.value.isPaused)
+        assertEquals("Sample Movie", handler.trackState.value.mediaTitle)
+        assertEquals(VideoGeometry(1920, 1080, 90), handler.videoGeometry.value)
+        assertEquals(PlaybackProgress(123.4, 600.0), handler.playbackProgress.value)
+
+        handler.reset()
+
+        assertEquals(TrackState(), handler.trackState.value)
+        assertEquals(VideoGeometry(), handler.videoGeometry.value)
+        assertEquals(VideoGeometry(), handler.currentGeometry)
+        assertEquals(PlaybackProgress(), handler.playbackProgress.value)
+        assertEquals(0.0, handler.currentPositionSec, 0.0)
+        assertEquals(0.0, handler.currentDurationSec, 0.0)
+
+        // Verify reset() also cleared isSeeking and throttle window so post-reset time-pos emits immediately
+        assertTrue(handler.onPropertyDouble("time-pos", 5.0))
+        assertEquals(PlaybackProgress(5.0, 0.0), handler.playbackProgress.value)
+    }
 }

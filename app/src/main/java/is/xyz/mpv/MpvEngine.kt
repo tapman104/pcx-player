@@ -182,8 +182,7 @@ open class MpvEngine(
     }
 
     /**
-     * Flushes queued surface size, attaches any pending surface (which loads any pending file),
-     * or loads the pending file directly if the surface was already attached.
+     * Flushes queued surface size and attaches any pending surface (which loads any pending file).
      */
     private fun flushPending() {
         pendingSurfaceSize?.let { (w, h) ->
@@ -195,10 +194,6 @@ open class MpvEngine(
         if (surfaceToAttach != null) {
             pendingSurface = null
             attachSurface(surfaceToAttach)
-        } else if (surfaceAttachmentState is SurfaceAttachmentState.Attached && pendingFilePath != null) {
-            val path = pendingFilePath as String
-            pendingFilePath = null
-            loadFile(path)
         }
     }
 
@@ -274,8 +269,6 @@ open class MpvEngine(
         pendingSurfaceSize = null
         if (surfaceAttachmentState is SurfaceAttachmentState.Attached && currentStatus is EngineStatus.Ready) {
             detachSurface()
-        } else if (surfaceAttachmentState !is SurfaceAttachmentState.DetachFailed) {
-            surfaceAttachmentState = SurfaceAttachmentState.Detached
         }
 
         performDestruction()
