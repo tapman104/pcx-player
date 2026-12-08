@@ -1123,15 +1123,24 @@ class MpvEngineTest {
         engine.seekTo(Double.NEGATIVE_INFINITY)
         assertTrue("seekTo must ignore non-finite values", MPVLib.executedCommands.isEmpty())
 
+        // seekToKeyframe with NaN, positive infinity, and negative infinity must be ignored
+        engine.seekToKeyframe(Double.NaN)
+        engine.seekToKeyframe(Double.POSITIVE_INFINITY)
+        engine.seekToKeyframe(Double.NEGATIVE_INFINITY)
+        assertTrue("seekToKeyframe must ignore non-finite values", MPVLib.executedCommands.isEmpty())
+
         // seekBy with NaN, positive infinity, and negative infinity must be ignored
         engine.seekBy(Double.NaN)
         engine.seekBy(Double.POSITIVE_INFINITY)
         engine.seekBy(Double.NEGATIVE_INFINITY)
         assertTrue("seekBy must ignore non-finite values", MPVLib.executedCommands.isEmpty())
 
-        // Preserve existing seek behavior for valid values
+        // Preserve exact seek behavior for seekTo, keyframe seek for seekToKeyframe, and relative seek for seekBy
         engine.seekTo(12.345)
-        assertEquals(listOf("seek", "12.345", "absolute"), MPVLib.executedCommands.last())
+        assertEquals(listOf("seek", "12.345", "absolute+exact"), MPVLib.executedCommands.last())
+
+        engine.seekToKeyframe(32.54)
+        assertEquals(listOf("seek", "32.54", "absolute+keyframes"), MPVLib.executedCommands.last())
 
         engine.seekBy(-5.0)
         assertEquals(listOf("seek", "-5", "relative"), MPVLib.executedCommands.last())

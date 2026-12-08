@@ -2,6 +2,7 @@ package `is`.xyz.mpv.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -17,10 +18,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,16 +42,45 @@ fun PlayerSeekBar(
     enabled: Boolean,
     onSeek: (Double) -> Unit,
     onSeekStarted: (() -> Unit)? = null,
+    onSeekCancelled: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableFloatStateOf(0f) }
     val interactionSource = remember { MutableInteractionSource() }
+    val currentOnSeekCancelled by rememberUpdatedState(onSeekCancelled)
+
+    fun cancelDragIfActive() {
+        if (isDragging) {
+            isDragging = false
+            currentOnSeekCancelled?.invoke()
+        }
+    }
 
     val displayPosition = if (isDragging) dragPosition.toDouble() else positionSec
     val maxDuration = durationSec.coerceAtLeast(0.0).toFloat()
     val isSeekEnabled = enabled && maxDuration > 0f
     val trackAlpha = if (isSeekEnabled) 1f else 0.4f
+
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Cancel) {
+                cancelDragIfActive()
+            }
+        }
+    }
+
+    LaunchedEffect(isSeekEnabled) {
+        if (!isSeekEnabled) {
+            cancelDragIfActive()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cancelDragIfActive()
+        }
+    }
 
     val progress = if (maxDuration > 0f) {
         (displayPosition.toFloat() / maxDuration).coerceIn(0f, 1f)
@@ -75,8 +108,11 @@ fun PlayerSeekBar(
                 dragPosition = (newFraction * maxDuration).coerceIn(0f, maxDuration)
             },
             onValueChangeFinished = {
-                onSeek(dragPosition.toDouble())
-                isDragging = false
+                if (isDragging) {
+                    val targetPosition = dragPosition.toDouble()
+                    isDragging = false
+                    onSeek(targetPosition)
+                }
             },
             enabled = isSeekEnabled,
             interactionSource = interactionSource,

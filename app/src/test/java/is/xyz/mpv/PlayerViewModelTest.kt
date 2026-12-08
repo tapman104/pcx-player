@@ -498,6 +498,23 @@ class PlayerViewModelTest {
         assertEquals(2.0f, viewModel.videoDisplayState.value.transform.zoom, 1e-4f)
     }
 
+    @Test
+    fun testManualSeekToUsesKeyframeAndSeekByRemainsRelative() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+        MPVLib.executedCommands.clear()
+
+        viewModel.seekTo(32.54)
+        assertEquals(listOf("seek", "32.54", "absolute+keyframes"), MPVLib.executedCommands.last())
+
+        viewModel.seekBy(10.0)
+        assertEquals(listOf("seek", "10", "relative"), MPVLib.executedCommands.last())
+
+        viewModel.engine.destroy()
+    }
+
     companion object {
         private val testCounter = AtomicInteger(0)
     }

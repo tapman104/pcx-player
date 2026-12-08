@@ -28,6 +28,7 @@ fun PlayerBottomBar(
     durationSec: Double,
     onSeek: (Double) -> Unit,
     onSeekStarted: (() -> Unit)? = null,
+    onSeekCancelled: (() -> Unit)? = null,
     onRotateClick: (() -> Unit)? = null,
     displayMode: VideoDisplayMode = VideoDisplayMode.ORIGINAL,
     onDisplayModeClick: (() -> Unit)? = null,
@@ -76,6 +77,7 @@ fun PlayerBottomBar(
                 enabled = isEnabled,
                 onSeek = onSeek,
                 onSeekStarted = onSeekStarted,
+                onSeekCancelled = onSeekCancelled,
                 modifier = Modifier.fillMaxWidth()
             )
         }

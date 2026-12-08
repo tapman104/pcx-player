@@ -404,6 +404,9 @@ fun PlayScreen(
                 onSeekStarted = {
                     isSeekBarDragging = true
                 },
+                onSeekCancelled = {
+                    isSeekBarDragging = false
+                },
                 onRotateClick = {
                     viewModel.toggleOrientationOverride { configuration.orientation }
                     resetHideTimer()
@@ -711,6 +714,7 @@ private fun PlayerBottomBarHost(
     controlsVisible: Boolean,
     onSeek: (Double) -> Unit,
     onSeekStarted: (() -> Unit)? = null,
+    onSeekCancelled: (() -> Unit)? = null,
     onRotateClick: (() -> Unit)? = null,
     onDisplayModeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -722,22 +726,13 @@ private fun PlayerBottomBarHost(
         remember { mutableStateOf(playbackProgressFlow.value) }
     }
 
-    var isSeeking by remember { mutableStateOf(false) }
-    var seekPosition by remember { mutableStateOf(0.0) }
-
     PlayerBottomBar(
         isEnabled = isEnabled,
-        positionSec = if (isSeeking) seekPosition else progress.positionSec,
+        positionSec = progress.positionSec,
         durationSec = progress.durationSec,
-        onSeek = { targetPos ->
-            isSeeking = false
-            onSeek(targetPos)
-        },
-        onSeekStarted = {
-            seekPosition = progress.positionSec
-            isSeeking = true
-            onSeekStarted?.invoke()
-        },
+        onSeek = onSeek,
+        onSeekStarted = onSeekStarted,
+        onSeekCancelled = onSeekCancelled,
         onRotateClick = onRotateClick,
         displayMode = displayMode,
         onDisplayModeClick = onDisplayModeClick,

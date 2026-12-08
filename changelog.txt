@@ -663,3 +663,10 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
   - Add coverage for aid/sid independence, reset(), surface-attach pending
     file sync, and position/track restore, deduplication, stale-load
     isolation, and late track-list re-application
+
+    **fix(player): improve seeking and simplify seek state management
+
+- Use keyframe seeking for manual seeks while preserving precise restore seeks
+- Remove redundant seek state from PlayerBottomBarHost
+- Handle cancelled and interrupted seek-bar interactions
+- Update engine, ViewModel, and seek-related tests

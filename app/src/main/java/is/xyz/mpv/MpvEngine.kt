@@ -377,7 +377,18 @@ open class MpvEngine(
      */
     fun seekTo(positionSec: Double) {
         if (!isReady || !positionSec.isFinite()) return
-        MPVLib.command(arrayOf("seek", formatSeekArg(positionSec), "absolute"))
+        MPVLib.command(arrayOf("seek", formatSeekArg(positionSec), "absolute+exact"))
+    }
+
+    /**
+     * Seek to the nearest keyframe at an absolute position in seconds. Guarded by [isReady].
+     */
+    fun seekToKeyframe(positionSec: Double) {
+        if (!isReady || !positionSec.isFinite()) return
+
+        MPVLib.command(
+            arrayOf("seek", formatSeekArg(positionSec), "absolute+keyframes")
+        )
     }
 
     /**

@@ -285,7 +285,7 @@ class MpvBuiltInProfilesTest {
 
         // Seek
         engine.seekTo(42.0)
-        assertEquals(listOf("seek", "42", "absolute"), MPVLib.executedCommands.last())
+        assertEquals(listOf("seek", "42", "absolute+exact"), MPVLib.executedCommands.last())
 
         // Destroy
         engine.destroy()

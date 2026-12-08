@@ -504,7 +504,7 @@ class PlayerViewModel(
     fun seekTo(positionSec: Double) {
         Log.i(TAG, "seekTo: $positionSec")
         confirmedPositionAfterDurationLoadId = currentLoadId
-        engine.seekTo(positionSec)
+        engine.seekToKeyframe(positionSec)
     }
 
     fun seekBy(offsetSec: Double) {

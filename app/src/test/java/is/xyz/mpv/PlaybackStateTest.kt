@@ -178,7 +178,7 @@ class PlaybackStateTest {
 
             // Saved position seek is issued on Ready
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "125.5", "absolute") }
+                MPVLib.executedCommands.any { it == listOf("seek", "125.5", "absolute+exact") }
             }
 
             // Emit track-list where global preferences ("en" -> 1, "es" -> 3) also have matches
@@ -243,7 +243,7 @@ class PlaybackStateTest {
             viewModel.loadFile(path)
 
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "42", "absolute") }
+                MPVLib.executedCommands.any { it == listOf("seek", "42", "absolute+exact") }
             }
 
             val trackListNode = MPVNode.ArrayNode(
@@ -401,6 +401,7 @@ class PlaybackStateTest {
 
             fakeEventClockMs = 1_120L
             viewModel.seekTo(50.0)
+            assertEquals(listOf("seek", "50", "absolute+keyframes"), MPVLib.executedCommands.last())
             MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
             MPVLib.eventProperty("time-pos", 5.2) // stale provisional position suppressed
             assertEquals(5.0, viewModel.playbackProgress.value.positionSec, 0.001)
@@ -410,6 +411,7 @@ class PlaybackStateTest {
 
             fakeEventClockMs = 1_140L
             viewModel.seekBy(-15.0)
+            assertEquals(listOf("seek", "-15", "relative"), MPVLib.executedCommands.last())
             MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
             MPVLib.eventProperty("time-pos", 35.0)
             assertEquals(50.0, viewModel.playbackProgress.value.positionSec, 0.001)
@@ -480,12 +482,12 @@ class PlaybackStateTest {
             viewModel.loadFile(path)
 
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "75.5", "absolute") }
+                MPVLib.executedCommands.any { it == listOf("seek", "75.5", "absolute+exact") }
             }
             assertEquals(
-                "Expected exactly one absolute seek to saved position 75.5",
+                "Expected exactly one absolute exact seek to saved position 75.5",
                 1,
-                MPVLib.executedCommands.count { it == listOf("seek", "75.5", "absolute") },
+                MPVLib.executedCommands.count { it == listOf("seek", "75.5", "absolute+exact") },
             )
         } finally {
             testScope.cancel()
@@ -780,7 +782,7 @@ class PlaybackStateTest {
             gateB.complete(Unit)
             withTimeout(2000) { completedB.await() }
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "222.5", "absolute") } &&
+                MPVLib.executedCommands.any { it == listOf("seek", "222.5", "absolute+exact") } &&
                     MPVLib.getPropertyString("aid") == "3" &&
                     MPVLib.getPropertyString("sid") == "5"
             }
@@ -801,7 +803,7 @@ class PlaybackStateTest {
             MPVLib.eventProperty("sid", "1")
             MPVLib.eventProperty("track-list", tracksB)
             waitUntil {
-                MPVLib.executedCommands.count { it == listOf("seek", "222.5", "absolute") } == 2 &&
+                MPVLib.executedCommands.count { it == listOf("seek", "222.5", "absolute+exact") } == 2 &&
                     MPVLib.setPropertyStringCalls.count { it == ("aid" to "3") } == 2 &&
                     MPVLib.setPropertyStringCalls.count { it == ("sid" to "5") } == 2
             }
@@ -812,8 +814,8 @@ class PlaybackStateTest {
             // 7. Verify A's stale state was never applied and B's state was applied with exact commands & counts
             assertEquals(
                 listOf(
-                    listOf("seek", "222.5", "absolute"),
-                    listOf("seek", "222.5", "absolute"),
+                    listOf("seek", "222.5", "absolute+exact"),
+                    listOf("seek", "222.5", "absolute+exact"),
                 ),
                 MPVLib.executedCommands.filter { it.firstOrNull() == "seek" },
             )
