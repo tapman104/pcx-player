@@ -1,4 +1,4 @@
-<p align="center">
+ <p align="center">
   <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,100:1D4ED8&height=180&section=header&text=PCX%20Player&fontSize=52&fontColor=FFFFFF&fontAlignY=38&desc=Android%20Video%20Player%20Powered%20by%20MPV&descAlignY=60&descSize=16" alt="PCX Player" />
 </p>
 
