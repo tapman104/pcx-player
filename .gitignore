@@ -52,6 +52,10 @@ captures/
 # Keystore files & credentials
 *.jks
 *.keystore
+keystore.properties
+signing.properties
+*.signing.properties
+release-signing.properties
 
 # Native build / NDK artifacts
 .externalNativeBuild/
