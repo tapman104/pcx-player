@@ -475,7 +475,6 @@ class PlayerViewModel(
         lastPositionSavedAtMs = nowMsProvider()
         lastSavedPositionSec = null
         _explicitFileName.value = name
-        _playbackSpeed.value = 1f
         _videoDisplayState.value = VideoDisplayState()
         _orientationOverride.value = null
         // Reset manual-selection guards so automatic language selection applies to the new file.
@@ -485,6 +484,7 @@ class PlayerViewModel(
         _isLoadingNewFile.value = true
         _restoreState.value = PlaybackRestoreState.Loading(loadId, path)
         engine.playFile(path)
+        engine.getSpeed()?.let { _playbackSpeed.value = it.toFloat() }
         scope.launch {
             val saved = playbackStateRepository.getPlaybackState(path)
             if (currentLoadId != loadId) return@launch
@@ -514,8 +514,9 @@ class PlayerViewModel(
 
     fun setSpeed(speed: Double) {
         Log.i(TAG, "setSpeed: $speed")
-        _playbackSpeed.value = speed.toFloat()
-        engine.setSpeed(speed)
+        if (engine.setSpeed(speed)) {
+            _playbackSpeed.value = engine.getSpeed()?.toFloat() ?: speed.toFloat()
+        }
     }
 
     fun getCurrentSpeed(): Float = _playbackSpeed.value

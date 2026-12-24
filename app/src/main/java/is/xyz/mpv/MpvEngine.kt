@@ -395,10 +395,20 @@ open class MpvEngine(
 
     /**
      * Set playback speed as a multiplier (1.0 = normal). Guarded by [isReady].
+     * Returns true if the property update was applied to libmpv, false if ignored.
      */
-    fun setSpeed(speed: Double) {
-        if (!isReady) return
+    fun setSpeed(speed: Double): Boolean {
+        if (!isReady || !speed.isFinite()) return false
         MPVLib.setPropertyDouble("speed", speed)
+        return true
+    }
+
+    /**
+     * Read the current playback speed from libmpv. Returns null if not ready or unavailable.
+     */
+    fun getSpeed(): Double? {
+        if (!isReady) return null
+        return MPVLib.getPropertyDouble("speed")
     }
 
     /**

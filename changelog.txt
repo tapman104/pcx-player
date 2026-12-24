@@ -670,3 +670,8 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 - Remove redundant seek state from PlayerBottomBarHost
 - Handle cancelled and interrupted seek-bar interactions
 - Update engine, ViewModel, and seek-related tests
+
+
+*24.12.2026
+
+**feat: add AppLogger and core mpv player infrastructure classes

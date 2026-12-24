@@ -514,6 +514,78 @@ class PlayerViewModelTest {
         viewModel.engine.destroy()
     }
 
+    @Test
+    fun testSetSpeedWhenReadyUpdatesCachedSpeedToMatchEngine() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+        viewModel.setSpeed(2.0)
+
+        assertEquals(2.0, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+        assertEquals(2.0f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        viewModel.setSpeed(1.25)
+
+        assertEquals(1.25, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+        assertEquals(1.25f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        viewModel.setSpeed(Double.NaN)
+
+        assertEquals(1.25, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+        assertEquals(1.25f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        viewModel.engine.destroy()
+    }
+
+    @Test
+    fun testSetSpeedWhenNotReadyDoesNotUpdateCachedSpeed() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+        viewModel.setSpeed(1.5)
+        assertEquals(1.5f, viewModel.getCurrentSpeed(), 1e-6f)
+        assertEquals(1.5, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+
+        // Transition engine out of Ready deterministically.
+        viewModel.engine.destroy()
+        assertFalse(viewModel.engine.isReady)
+
+        viewModel.setSpeed(2.0)
+
+        assertEquals(1.5, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+        assertEquals(1.5f, viewModel.getCurrentSpeed(), 1e-6f)
+    }
+
+    @Test
+    fun testLoadFileSyncsCachedSpeedFromActualPostLoadEngineSpeed() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+        // Speed persists across file loads in mpv unless mpv itself changes it.
+        viewModel.setSpeed(1.5)
+        assertEquals(1.5f, viewModel.getCurrentSpeed(), 1e-6f)
+        assertEquals(1.5, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+
+        viewModel.loadFile("/path/to/second_video.mp4", "second_video.mp4")
+
+        assertEquals(1.5, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
+        assertEquals(1.5f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        // If mpv reports a different speed (e.g. 1.0 or 1.75), cached speed matches it.
+        MPVLib.setPropertyDouble("speed", 1.75)
+        viewModel.loadFile("/path/to/third_video.mp4", "third_video.mp4")
+
+        assertEquals(1.75f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        viewModel.engine.destroy()
+    }
+
     companion object {
         private val testCounter = AtomicInteger(0)
     }
