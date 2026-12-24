@@ -34,7 +34,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+internal fun shouldKeepScreenOn(uiState: PlayerUiState): Boolean =
+    uiState.isEngineReady && uiState.isPlaying == true && !uiState.isLoadingNewFile
 
 /**
  * Hosts the player UI (PlayScreen) for a single file/URI handed in via Intent.
@@ -65,7 +69,6 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
@@ -80,6 +83,7 @@ class PlayerActivity : ComponentActivity() {
 
         collectOrientationState()
         collectPipState()
+        collectKeepScreenOnState()
         collectPlaybackEnded()
 
         setContent {
@@ -262,6 +266,31 @@ class PlayerActivity : ComponentActivity() {
         val videoRotationDegrees: Int,
     )
 
+    private fun collectKeepScreenOnState() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                try {
+                    viewModel.uiState
+                        .map(::shouldKeepScreenOn)
+                        .distinctUntilChanged()
+                        .collect { keepOn ->
+                            applyKeepScreenOn(keepOn)
+                        }
+                } finally {
+                    applyKeepScreenOn(false)
+                }
+            }
+        }
+    }
+
+    private fun applyKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     private fun collectPlaybackEnded() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -357,11 +386,6 @@ class PlayerActivity : ComponentActivity() {
         fun intentForUri(context: Context, uri: Uri): Intent =
             Intent(context, PlayerActivity::class.java).apply {
                 putExtra(EXTRA_URI, uri)
-            }
-
-        fun intentForPath(context: Context, path: String): Intent =
-            Intent(context, PlayerActivity::class.java).apply {
-                putExtra(EXTRA_PATH, path)
             }
     }
 }

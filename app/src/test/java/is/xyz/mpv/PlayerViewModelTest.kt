@@ -2,7 +2,6 @@ package `is`.xyz.mpv
 
 import android.content.Context
 import android.content.ContextWrapper
-import `is`.xyz.mpv.state.VideoTransform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay

@@ -214,14 +214,14 @@ class EngineEventHandler : MPVLib.EventObserver {
     }
 
     /** Reset geometry when a new file starts loading, so stale dims aren't briefly reused. */
-    fun clearGeometry() {
+    internal fun clearGeometry() {
         synchronized(lock) {
             clearGeometryLocked()
         }
     }
 
     /** Reset progress when a new file starts loading. */
-    fun clearProgress() {
+    internal fun clearProgress() {
         synchronized(lock) {
             clearProgressLocked()
         }

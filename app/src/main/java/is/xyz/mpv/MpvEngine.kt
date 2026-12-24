@@ -56,9 +56,6 @@ open class MpvEngine(
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.NotStarted)
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
 
-    private val _hwdecCurrent = MutableStateFlow<String?>(null)
-    val hwdecCurrent: StateFlow<String?> = _hwdecCurrent.asStateFlow()
-
     private val _playbackEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val playbackEnded: SharedFlow<Unit> = _playbackEnded.asSharedFlow()
 
@@ -66,10 +63,10 @@ open class MpvEngine(
 
     private var surfaceAttachmentState: SurfaceAttachmentState = SurfaceAttachmentState.Detached
 
-    val surfaceAttachment: SurfaceAttachmentState
+    internal val surfaceAttachment: SurfaceAttachmentState
         get() = surfaceAttachmentState
 
-    val isSurfaceAttached: Boolean
+    internal val isSurfaceAttached: Boolean
         get() = surfaceAttachmentState is SurfaceAttachmentState.Attached
 
     private var pendingSurface: Surface? = null
@@ -296,7 +293,6 @@ open class MpvEngine(
         try {
             MPVLib.destroy()
             eventHandler.reset()
-            _hwdecCurrent.value = null
             surfaceAttachmentState = SurfaceAttachmentState.Detached
             _status.value = successStatus
             Log.d(TAG, "performDestruction: MPVLib destroyed successfully (status=$successStatus)")
@@ -317,13 +313,6 @@ open class MpvEngine(
 
     protected open fun observeProperties() {
         MPVLib.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-        MPVLib.observeProperty("hwdec-current", MPVLib.MpvFormat.MPV_FORMAT_STRING)
-    }
-
-    override fun eventProperty(property: String, value: String) {
-        if (property == "hwdec-current") {
-            _hwdecCurrent.value = value
-        }
     }
 
     override fun event(eventId: Int) {
@@ -439,7 +428,7 @@ open class MpvEngine(
      * Converts linear zoom to mpv's logarithmic video-zoom property (log2).
      * Guarded by [isReady].
      */
-    fun setVideoTransform(transform: VideoTransform) {
+    internal fun setVideoTransform(transform: VideoTransform) {
         if (!isReady) return
         val mpvZoom = if (transform.zoom > 0f) {
             kotlin.math.log2(transform.zoom.toDouble())
@@ -449,14 +438,6 @@ open class MpvEngine(
         MPVLib.setPropertyDouble("video-zoom", mpvZoom)
         MPVLib.setPropertyDouble("video-pan-x", transform.panX)
         MPVLib.setPropertyDouble("video-pan-y", transform.panY)
-    }
-
-    /**
-     * Fetch the current track list node from mpv. Guarded by [isReady].
-     */
-    fun getTrackList(): MPVNode? {
-        if (!isReady) return null
-        return MPVLib.getPropertyNode("track-list")
     }
 
     /**
@@ -498,17 +479,6 @@ open class MpvEngine(
     fun setDecoderMode(mode: DecoderMode) {
         if (!isReady) return
         MPVLib.setPropertyString("hwdec", MpvOptionsConfigurator.hwdecOptionValue(mode))
-    }
-
-    /**
-     * Sets the VO to use.
-     * It is automatically disabled/enabled when the surface dis-/appears.
-     */
-    fun setVo(vo: String) {
-        voInUse = vo
-        if (isReady) {
-            MPVLib.setPropertyString("vo", vo)
-        }
     }
 
     fun onSurfaceChanged(width: Int, height: Int) {

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -209,7 +208,6 @@ private fun CategoryRow(
         else -> Icons.Filled.Info
     },
     onClick: () -> Unit,
-    subtitle: String = "",
 ) {
     Row(
         modifier = Modifier

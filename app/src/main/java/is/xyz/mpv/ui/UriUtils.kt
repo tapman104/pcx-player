@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import `is`.xyz.mpv.Utils
-import java.io.File
 
 object UriUtils {
     private const val TAG = "UriUtils"

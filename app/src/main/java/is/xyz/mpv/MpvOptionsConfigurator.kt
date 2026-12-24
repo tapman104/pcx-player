@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.potato.player.BuildConfig
 
 data class MpvOptions(
     val gpuNext: Boolean = false,
@@ -21,10 +22,18 @@ data class MpvOptions(
 
 enum class Debanding { NONE, GRADFUN, GPU }
 
-class MpvOptionsConfigurator(context: Context) {
+class MpvOptionsConfigurator internal constructor(
+    context: Context,
+    private val isDebugBuild: Boolean = BuildConfig.DEBUG,
+) {
+    constructor(context: Context) : this(context, BuildConfig.DEBUG)
+
     private val appContext = context.applicationContext
 
     fun configure(options: MpvOptions): String {
+        if (!isDebugBuild) {
+            setOption("msg-level", RELEASE_MPV_MSG_LEVEL)
+        }
         setOption("profile", "fast")
 
         val vo = if (options.gpuNext) "gpu-next" else "gpu"
@@ -94,6 +103,7 @@ class MpvOptionsConfigurator(context: Context) {
 
     companion object {
         private const val TAG = "MpvOptionsConfigurator"
+        internal const val RELEASE_MPV_MSG_LEVEL = "all=warn"
 
         fun hwdecOptionValue(mode: DecoderMode): String = when (mode) {
             DecoderMode.HW_PLUS -> "mediacodec"

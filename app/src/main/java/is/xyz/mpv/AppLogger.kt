@@ -56,8 +56,6 @@ object AppLogger {
     private var logDir: File? = null
     private var logWriter: BufferedWriter? = null
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-    @Volatile
-    internal var sessionStartTime = System.currentTimeMillis()
 
     private val diskExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "AppLogger-DiskWriter").apply {
@@ -100,7 +98,6 @@ object AppLogger {
                 }
             } catch (_: Exception) {}
             logDir = dir
-            sessionStartTime = System.currentTimeMillis()
             pendingDiskEntries.clear()
             droppedEntriesCount = 0
         }
@@ -367,8 +364,7 @@ object AppLogger {
         log(LogSeverity.ERROR, tag, msg)
     }
 
-    fun getDroppedEntryCount(): Int = synchronized(lock) { droppedEntriesCount }
-    fun getDroppedEntries(): Int = getDroppedEntryCount()
+    internal fun getDroppedEntryCount(): Int = synchronized(lock) { droppedEntriesCount }
 
     fun clear() {
         try {
@@ -376,7 +372,6 @@ object AppLogger {
                 val preservedErrors = synchronized(lock) {
                     val pendingErrors = pendingDiskEntries.filter { it.severity == LogSeverity.ERROR }
                     pendingDiskEntries.clear()
-                    sessionStartTime = System.currentTimeMillis()
                     pendingErrors
                 }
 
@@ -534,7 +529,7 @@ object AppLogger {
         }
     }
 
-    fun getLogs(): List<LogEntry> {
+    internal fun getLogs(): List<LogEntry> {
         val dir = getOrCreateLogDir() ?: return emptyList()
         return try {
             diskExecutor.submit(Callable {
@@ -570,7 +565,7 @@ object AppLogger {
         }
     }
 
-    fun loadPreviousSessionLogs(): List<LogEntry> {
+    internal fun loadPreviousSessionLogs(): List<LogEntry> {
         val dir = logDir ?: return emptyList()
         return try {
             diskExecutor.submit(Callable {

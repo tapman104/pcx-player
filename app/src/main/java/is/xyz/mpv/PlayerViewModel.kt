@@ -200,10 +200,9 @@ class PlayerViewModel(
     val playbackProgress: StateFlow<PlaybackProgress> = eventHandler.playbackProgress
 
     private val _playbackSpeed = MutableStateFlow(1f)
-    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
 
     private val _videoDisplayState = MutableStateFlow(VideoDisplayState())
-    val videoDisplayState: StateFlow<VideoDisplayState> = _videoDisplayState.asStateFlow()
+    internal val videoDisplayState: StateFlow<VideoDisplayState> = _videoDisplayState.asStateFlow()
 
     val currentZoom: StateFlow<Float> = _videoDisplayState
         .map { it.transform.zoom }
@@ -311,7 +310,7 @@ class PlayerViewModel(
                 if (status !is EngineStatus.Ready) return@combine null
                 val loaded = restoreState as? PlaybackRestoreState.Loaded ?: return@combine null
                 val saved = loaded.saved ?: return@combine null
-                if (!shouldRestorePosition(saved.positionSec, progress.durationSec)) return@combine null
+                if (!shouldRestorePosition(saved.positionSec)) return@combine null
                 PositionRestoreTarget(loaded.loadId, saved.positionSec, progress.durationSec > 0.0)
             }.collect { target ->
                 val (loadId, savedPositionSec, hasDuration) = target ?: return@collect
@@ -583,13 +582,13 @@ class PlayerViewModel(
         }
     }
 
-    fun commitAudioLang(code: String?) {
+    internal fun commitAudioLang(code: String?) {
         scope.launch {
             preferencesRepository.setPreferredAudioLang(code)
         }
     }
 
-    fun commitSubtitleLang(code: String?) {
+    internal fun commitSubtitleLang(code: String?) {
         scope.launch {
             preferencesRepository.setPreferredSubtitleLang(code)
         }
@@ -623,7 +622,7 @@ class PlayerViewModel(
             }
     }
 
-    private fun shouldRestorePosition(saved: Double, duration: Double): Boolean = saved > 0.0
+    private fun shouldRestorePosition(saved: Double): Boolean = saved > 0.0
 
     private fun restoreTrack(
         savedId: Int?,
@@ -674,7 +673,7 @@ class PlayerViewModel(
         val currentPos = eventHandler.currentPositionSec
         if (currentPos <= 0.0 || currentPos == lastSavedPositionSec) return
         val savedPos = restoreState.saved?.positionSec ?: 0.0
-        if (shouldRestorePosition(savedPos, durationSec)) {
+        if (shouldRestorePosition(savedPos)) {
             if (appliedPositionOnReadyLoadId != restoreState.loadId) return
             if (throttled && durationSec > 0.0 && confirmedPositionAfterDurationLoadId != restoreState.loadId) return
             if (confirmedPositionAfterDurationLoadId != restoreState.loadId && currentPos < 1.0) return
