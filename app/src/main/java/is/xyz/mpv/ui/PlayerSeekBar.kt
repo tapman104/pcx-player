@@ -26,6 +26,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,14 +48,19 @@ fun PlayerSeekBar(
     modifier: Modifier = Modifier
 ) {
     var isDragging by remember { mutableStateOf(false) }
+    var isAwaitingSeek by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableFloatStateOf(0f) }
     val interactionSource = remember { MutableInteractionSource() }
     val currentOnSeekCancelled by rememberUpdatedState(onSeekCancelled)
 
     fun cancelDragIfActive() {
         if (isDragging) {
+            val wasActiveDrag = !isAwaitingSeek
             isDragging = false
-            currentOnSeekCancelled?.invoke()
+            isAwaitingSeek = false
+            if (wasActiveDrag) {
+                currentOnSeekCancelled?.invoke()
+            }
         }
     }
 
@@ -64,9 +71,24 @@ fun PlayerSeekBar(
 
     LaunchedEffect(interactionSource) {
         interactionSource.interactions.collect { interaction ->
-            if (interaction is DragInteraction.Cancel) {
+            if (interaction is DragInteraction.Cancel && !isAwaitingSeek) {
                 cancelDragIfActive()
             }
+        }
+    }
+
+    LaunchedEffect(isAwaitingSeek, dragPosition, positionSec) {
+        if (isAwaitingSeek && abs(positionSec - dragPosition.toDouble()) <= SEEK_MATCH_TOLERANCE_SEC) {
+            isAwaitingSeek = false
+            isDragging = false
+        }
+    }
+
+    LaunchedEffect(isAwaitingSeek, dragPosition) {
+        if (isAwaitingSeek) {
+            delay(SEEK_PENDING_TIMEOUT_MS)
+            isAwaitingSeek = false
+            isDragging = false
         }
     }
 
@@ -101,16 +123,17 @@ fun PlayerSeekBar(
         Slider(
             value = progress.coerceIn(0f, 1f),
             onValueChange = { newFraction ->
-                if (!isDragging) {
+                if (!isDragging || isAwaitingSeek) {
                     onSeekStarted?.invoke()
                 }
+                isAwaitingSeek = false
                 isDragging = true
                 dragPosition = (newFraction * maxDuration).coerceIn(0f, maxDuration)
             },
             onValueChangeFinished = {
-                if (isDragging) {
+                if (isDragging && !isAwaitingSeek) {
                     val targetPosition = dragPosition.toDouble()
-                    isDragging = false
+                    isAwaitingSeek = true
                     onSeek(targetPosition)
                 }
             },
@@ -179,3 +202,6 @@ fun PlayerSeekBar(
         )
     }
 }
+
+private const val SEEK_MATCH_TOLERANCE_SEC = 1.0
+private const val SEEK_PENDING_TIMEOUT_MS = 750L

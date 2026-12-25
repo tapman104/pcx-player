@@ -675,3 +675,14 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 *24.12.2026
 
 **feat: add AppLogger and core mpv player infrastructure classes
+
+**Playback-Speed State Divergence Fix
+
+*25.12.2026
+
+*fix(player): synchronize seek bar after MPV seek restart
+
+- Preserve the committed seek position until engine progress catches up.
+- Publish buffered playback progress immediately on playback restart.
+- Update regression tests for the new progress publication contract.
+- Rename the seek test to reflect the updated behaviour.

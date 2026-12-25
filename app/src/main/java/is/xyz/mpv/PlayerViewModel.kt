@@ -88,6 +88,20 @@ private sealed interface PlaybackRestoreState {
     ) : PlaybackRestoreState
 }
 
+private val PlaybackRestoreState.loadIdOrNull: Long?
+    get() = when (this) {
+        PlaybackRestoreState.Idle -> null
+        is PlaybackRestoreState.Loading -> loadId
+        is PlaybackRestoreState.Loaded -> loadId
+    }
+
+private val PlaybackRestoreState.videoPathOrNull: String?
+    get() = when (this) {
+        PlaybackRestoreState.Idle -> null
+        is PlaybackRestoreState.Loading -> videoPath
+        is PlaybackRestoreState.Loaded -> videoPath
+    }
+
 private data class LangTrackRestoreTuple(
     val status: EngineStatus,
     val lang: String?,
@@ -150,11 +164,6 @@ class PlayerViewModel(
     private val subtitleRestore = TrackRestoreTracker()
 
     private val _restoreState = MutableStateFlow<PlaybackRestoreState>(PlaybackRestoreState.Idle)
-    @Volatile
-    private var currentVideoPath: String? = null
-    // Prevents a stale async Room getPlaybackState() from overwriting _restoreState after a newer loadFile().
-    @Volatile
-    private var currentLoadId: Long = 0L
     // Prevents re-seeking to the saved position on subsequent collector emissions for the same loadId.
     private var appliedPositionOnReadyLoadId: Long = -1L
     // Re-issues the saved seek once duration arrives if an early pre-demux seek was ignored, without overriding user seeks.
@@ -198,8 +207,6 @@ class PlayerViewModel(
     }
 
     val playbackProgress: StateFlow<PlaybackProgress> = eventHandler.playbackProgress
-
-    private val _playbackSpeed = MutableStateFlow(1f)
 
     private val _videoDisplayState = MutableStateFlow(VideoDisplayState())
     internal val videoDisplayState: StateFlow<VideoDisplayState> = _videoDisplayState.asStateFlow()
@@ -470,8 +477,7 @@ class PlayerViewModel(
         saveCurrentProgress()
         Log.i(TAG, "loadFile: name=$name")
         AppLogger.i(TAG, "Loading file: $name")
-        currentVideoPath = path
-        val loadId = ++currentLoadId
+        val loadId = (_restoreState.value.loadIdOrNull ?: 0L) + 1L
         lastPositionSavedAtMs = nowMsProvider()
         lastSavedPositionSec = null
         _explicitFileName.value = name
@@ -484,15 +490,20 @@ class PlayerViewModel(
         _isLoadingNewFile.value = true
         _restoreState.value = PlaybackRestoreState.Loading(loadId, path)
         engine.playFile(path)
-        engine.getSpeed()?.let { _playbackSpeed.value = it.toFloat() }
         scope.launch {
             val saved = playbackStateRepository.getPlaybackState(path)
-            if (currentLoadId != loadId) return@launch
-            _restoreState.value = PlaybackRestoreState.Loaded(
-                loadId = loadId,
-                videoPath = path,
-                saved = saved,
-            )
+            // Guard against a stale async Room result overwriting a newer loadFile().
+            _restoreState.update { current ->
+                if (current is PlaybackRestoreState.Loading && current.loadId == loadId) {
+                    PlaybackRestoreState.Loaded(
+                        loadId = loadId,
+                        videoPath = path,
+                        saved = saved,
+                    )
+                } else {
+                    current
+                }
+            }
         }
     }
 
@@ -502,24 +513,22 @@ class PlayerViewModel(
 
     fun seekTo(positionSec: Double) {
         Log.i(TAG, "seekTo: $positionSec")
-        confirmedPositionAfterDurationLoadId = currentLoadId
+        _restoreState.value.loadIdOrNull?.let { confirmedPositionAfterDurationLoadId = it }
         engine.seekToKeyframe(positionSec)
     }
 
     fun seekBy(offsetSec: Double) {
         Log.i(TAG, "seekBy: $offsetSec")
-        confirmedPositionAfterDurationLoadId = currentLoadId
+        _restoreState.value.loadIdOrNull?.let { confirmedPositionAfterDurationLoadId = it }
         engine.seekBy(offsetSec)
     }
 
     fun setSpeed(speed: Double) {
         Log.i(TAG, "setSpeed: $speed")
-        if (engine.setSpeed(speed)) {
-            _playbackSpeed.value = engine.getSpeed()?.toFloat() ?: speed.toFloat()
-        }
+        engine.setSpeed(speed)
     }
 
-    fun getCurrentSpeed(): Float = _playbackSpeed.value
+    fun getCurrentSpeed(): Float = engine.getSpeed()?.toFloat() ?: 1f
 
     fun zoomBy(factor: Float) {
         if (!factor.isFinite() || factor <= 0f) return
@@ -545,9 +554,10 @@ class PlayerViewModel(
 
     fun selectAudioTrack(id: Int) {
         audioRestore.userSelected = true
-        audioRestore.confirmedAfterTracksLoadId = currentLoadId
+        val restoreState = _restoreState.value
+        restoreState.loadIdOrNull?.let { audioRestore.confirmedAfterTracksLoadId = it }
         engine.selectAudioTrack(id)
-        val path = currentVideoPath ?: return
+        val path = restoreState.videoPathOrNull ?: return
         scope.launch {
             playbackStateRepository.updateAudioTrack(path, id)
         }
@@ -555,9 +565,10 @@ class PlayerViewModel(
 
     fun selectSubtitleTrack(id: Int?) {
         subtitleRestore.userSelected = true
-        subtitleRestore.confirmedAfterTracksLoadId = currentLoadId
+        val restoreState = _restoreState.value
+        restoreState.loadIdOrNull?.let { subtitleRestore.confirmedAfterTracksLoadId = it }
         engine.selectSubtitleTrack(id)
-        val path = currentVideoPath ?: return
+        val path = restoreState.videoPathOrNull ?: return
         scope.launch {
             playbackStateRepository.updateSubtitleTrack(path, id)
         }
@@ -668,9 +679,8 @@ class PlayerViewModel(
         durationSec: Double = eventHandler.currentDurationSec,
     ) {
         if (throttled && (!engine.isReady || uiState.value.isPlaying != true)) return
-        val path = currentVideoPath ?: return
         val restoreState = _restoreState.value as? PlaybackRestoreState.Loaded ?: return
-        if (restoreState.videoPath != path) return
+        val path = restoreState.videoPath
         val currentPos = eventHandler.currentPositionSec
         if (currentPos <= 0.0 || currentPos == lastSavedPositionSec) return
         val savedPos = restoreState.saved?.positionSec ?: 0.0

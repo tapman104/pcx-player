@@ -975,6 +975,118 @@ class PlaybackStateTest {
         }
     }
 
+    @Test
+    fun selectTracksDuringLoading_persistsToRoomAndOverridesSavedState() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val path = "/storage/emulated/0/Movies/loading_pick.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(
+                PlaybackStateEntity(
+                    videoPath = path,
+                    positionSec = 30.0,
+                    audioTrackId = 2,
+                    subtitleTrackId = 4,
+                )
+            )
+        }
+        val (started, gate, completed) = fakeDao.gateRead(path)
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.setPropertyStringCalls.clear()
+
+            viewModel.loadFile(path)
+            withTimeout(2000) { started.await() }
+
+            // User selects tracks while _restoreState is still Loading.
+            viewModel.selectAudioTrack(7)
+            viewModel.selectSubtitleTrack(9)
+            assertEquals("7", MPVLib.getPropertyString("aid"))
+            assertEquals("9", MPVLib.getPropertyString("sid"))
+
+            // Finish Room read with old saved tracks (2/4) -> must NOT override user's selection.
+            gate.complete(Unit)
+            withTimeout(2000) { completed.await() }
+            waitUntil {
+                MPVLib.executedCommands.any { it == listOf("seek", "30", "absolute+exact") }
+            }
+            assertEquals("7", MPVLib.getPropertyString("aid"))
+            assertEquals("9", MPVLib.getPropertyString("sid"))
+
+            // Verify manual selections persisted to Room using the path from Loading state.
+            val persisted = fakeDao.getById(path)
+            assertEquals(7, persisted?.audioTrackId)
+            assertEquals(9, persisted?.subtitleTrackId)
+            assertEquals(30.0, persisted?.positionSec ?: 0.0, 0.001)
+        } finally {
+            gate.complete(Unit)
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun restorePosition_confirmsAfterDuration_unlessUserSeeked() = runBlocking {
+        val context = createTestContext()
+        val prefsRepo = UserPreferencesRepository(context)
+        val pathA = "/storage/emulated/0/Movies/duration_confirm_a.mkv"
+        val pathB = "/storage/emulated/0/Movies/duration_confirm_b.mkv"
+        val fakeDao = FakePlaybackStateDao().apply {
+            seed(PlaybackStateEntity(videoPath = pathA, positionSec = 90.0))
+            seed(PlaybackStateEntity(videoPath = pathB, positionSec = 120.0))
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            MPVLib.executedCommands.clear()
+
+            // File A: early seek before duration arrives, position still < 1.0 -> re-seeks once duration arrives.
+            viewModel.loadFile(pathA)
+            waitUntil {
+                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+exact") } == 1
+            }
+            MPVLib.eventProperty("duration", 240.0)
+            waitUntil {
+                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+exact") } == 2
+            }
+
+            // File B: user seeks manually before duration arrives -> confirmation seek is suppressed.
+            viewModel.loadFile(pathB)
+            waitUntil {
+                MPVLib.executedCommands.count { it == listOf("seek", "120", "absolute+exact") } == 1
+            }
+            viewModel.seekTo(15.0)
+            MPVLib.eventProperty("duration", 300.0)
+            withTimeout(2000) { viewModel.playbackProgress.first { it.durationSec == 300.0 } }
+            delay(30)
+            assertEquals(
+                1,
+                MPVLib.executedCommands.count { it == listOf("seek", "120", "absolute+exact") },
+            )
+            assertTrue(MPVLib.executedCommands.any { it == listOf("seek", "15", "absolute+keyframes") })
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
     companion object {
         private val testCounter = AtomicInteger(0)
     }

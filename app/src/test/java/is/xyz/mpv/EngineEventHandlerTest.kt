@@ -567,46 +567,47 @@ class EngineEventHandlerTest {
         assertEquals(2, emissions.size)
         assertEquals(50.0, handler.currentPositionSec, 0.001)
 
-        // MPV_EVENT_PLAYBACK_RESTART clears seeking and resets lastEmitMs without emitting stale currentPositionSec
+        // MPV_EVENT_PLAYBACK_RESTART clears seeking, resets lastEmitMs, and publishes buffered currentPositionSec immediately
         fakeNowMs = 1_070L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(2, emissions.size)
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(50.0, 100.0), emissions.last())
 
-        // Repeated MPV_EVENT_PLAYBACK_RESTART also does not emit
+        // Repeated MPV_EVENT_PLAYBACK_RESTART does not duplicate the already-published position
         fakeNowMs = 1_075L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(2, emissions.size)
+        assertEquals(3, emissions.size)
 
-        // Following time-pos emits immediately because lastEmitMs was reset to null;
-        // subsequent throttled time-pos inside 200ms is not emitted by another PLAYBACK_RESTART
+        // Following time-pos emits immediately because the repeated PLAYBACK_RESTART at 1_075L reset lastEmitMs = null;
+        // subsequent throttled backward jump flushes immediately on the next PLAYBACK_RESTART
         fakeNowMs = 1_080L
         handler.onPropertyDouble("time-pos", 51.0)
-        assertEquals(3, emissions.size)
+        assertEquals(4, emissions.size)
         assertEquals(PlaybackProgress(51.0, 100.0), emissions.last())
         fakeNowMs = 1_090L
         handler.onPropertyDouble("time-pos", 35.0) // throttled backward jump
-        assertEquals(3, emissions.size)
+        assertEquals(4, emissions.size)
         fakeNowMs = 1_100L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(3, emissions.size)
+        assertEquals(5, emissions.size)
+        assertEquals(PlaybackProgress(35.0, 100.0), emissions.last())
 
-        // First time-pos after PLAYBACK_RESTART emits immediately (lastEmitMs was reset to null),
-        // then subsequent throttled final position flushes on MPV_EVENT_END_FILE without duplicating
+        // Subsequent throttled time-pos ticks inside 200ms of publishIfStaleLocked() flush on MPV_EVENT_END_FILE without duplicating
         fakeNowMs = 1_120L
         handler.onPropertyDouble("time-pos", 99.0)
-        assertEquals(4, emissions.size)
-        assertEquals(PlaybackProgress(99.0, 100.0), emissions.last())
+        assertEquals(5, emissions.size)
+        assertEquals(PlaybackProgress(35.0, 100.0), emissions.last())
         fakeNowMs = 1_125L
         handler.onPropertyDouble("time-pos", 100.0)
-        assertEquals(4, emissions.size)
+        assertEquals(5, emissions.size)
         fakeNowMs = 1_130L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
-        assertEquals(5, emissions.size)
+        assertEquals(6, emissions.size)
         assertEquals(PlaybackProgress(100.0, 100.0), emissions.last())
 
         // Duplicate END_FILE does not re-emit
         handler.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
-        assertEquals(5, emissions.size)
+        assertEquals(6, emissions.size)
     }
 
     @Test
@@ -659,7 +660,7 @@ class EngineEventHandlerTest {
     }
 
     @Test
-    fun testSeekSuppressesProvisionalTimePosUntilPlaybackRestartAndResumesThrottle() {
+    fun testSeekSuppressesProvisionalTimePosUntilPlaybackRestartPublishesBufferedPositionAndResumesThrottle() {
         var fakeNowMs = 1_000L
         val handler = EngineEventHandler().apply {
             nowMsProvider = { fakeNowMs }
@@ -691,33 +692,32 @@ class EngineEventHandlerTest {
         assertEquals(2, emissions.size)
         assertEquals(10.0, handler.playbackProgress.value.positionSec, 0.001)
 
-        // Real post-seek time-pos hasn't arrived yet when PLAYBACK_RESTART fires:
-        // PLAYBACK_RESTART clears isSeeking and resets lastEmitMs = null without force-emitting stale 11.2
+        // PLAYBACK_RESTART clears isSeeking, resets lastEmitMs, and immediately publishes buffered 11.2
+        // (starting a new 200ms throttle window at 1_270L)
         fakeNowMs = 1_270L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(2, emissions.size)
-        assertEquals(PlaybackProgress(10.0, 300.0), handler.playbackProgress.value)
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(11.2, 300.0), handler.playbackProgress.value)
 
-        // Following time-pos carries real post-seek position and emits immediately (lastEmitMs was reset to null)
+        // Following time-pos ticks within 200ms of 1_270L are throttled
         fakeNowMs = 1_280L
         handler.onPropertyDouble("time-pos", 120.0)
         assertEquals(3, emissions.size)
-        assertEquals(PlaybackProgress(120.0, 300.0), emissions.last())
-        assertEquals(PlaybackProgress(120.0, 300.0), handler.playbackProgress.value)
+        assertEquals(PlaybackProgress(11.2, 300.0), handler.playbackProgress.value)
 
-        // Normal 200ms throttle resumes after
+        // Normal 200ms throttle continues until past 1_470L
         fakeNowMs = 1_380L
         handler.onPropertyDouble("time-pos", 120.15)
         assertEquals(120.15, handler.currentPositionSec, 0.001)
         assertEquals(3, emissions.size)
-        assertEquals(120.0, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(11.2, handler.playbackProgress.value.positionSec, 0.001)
 
         fakeNowMs = 1_480L
         handler.onPropertyDouble("time-pos", 120.25)
         assertEquals(4, emissions.size)
         assertEquals(PlaybackProgress(120.25, 300.0), emissions.last())
 
-        // Backward seek inside 200ms window: stale position suppressed and NOT emitted on PLAYBACK_RESTART
+        // Backward seek inside 200ms window: buffered position is published immediately on PLAYBACK_RESTART
         fakeNowMs = 1_500L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
         assertEquals(4, emissions.size)
@@ -729,19 +729,19 @@ class EngineEventHandlerTest {
 
         fakeNowMs = 1_530L
         handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(4, emissions.size)
-        assertEquals(120.25, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(5, emissions.size)
+        assertEquals(120.3, handler.playbackProgress.value.positionSec, 0.001)
 
-        // First post-restart time-pos carries real backward target and emits immediately, then 200ms throttle resumes
+        // Time-pos ticks within 200ms of 1_530L are throttled until past 1_730L
         fakeNowMs = 1_540L
         handler.onPropertyDouble("time-pos", 45.0)
         assertEquals(5, emissions.size)
-        assertEquals(PlaybackProgress(45.0, 300.0), emissions.last())
+        assertEquals(PlaybackProgress(120.3, 300.0), emissions.last())
 
         fakeNowMs = 1_640L
         handler.onPropertyDouble("time-pos", 45.1)
         assertEquals(5, emissions.size)
-        assertEquals(45.0, handler.playbackProgress.value.positionSec, 0.001)
+        assertEquals(120.3, handler.playbackProgress.value.positionSec, 0.001)
 
         fakeNowMs = 1_740L
         handler.onPropertyDouble("time-pos", 45.2)

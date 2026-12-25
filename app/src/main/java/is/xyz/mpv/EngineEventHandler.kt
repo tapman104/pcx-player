@@ -193,6 +193,7 @@ class EngineEventHandler : MPVLib.EventObserver {
         synchronized(lock) {
             isSeeking = false
             lastEmitMs = null
+            publishIfStaleLocked()
         }
     }
 

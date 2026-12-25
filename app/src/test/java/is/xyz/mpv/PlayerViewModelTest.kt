@@ -557,7 +557,33 @@ class PlayerViewModelTest {
         viewModel.setSpeed(2.0)
 
         assertEquals(1.5, MPVLib.getPropertyDouble("speed") ?: Double.NaN, 1e-6)
-        assertEquals(1.5f, viewModel.getCurrentSpeed(), 1e-6f)
+        // Without a cached _playbackSpeed field, getCurrentSpeed() falls back to 1f when engine is not ready.
+        assertEquals(1f, viewModel.getCurrentSpeed(), 1e-6f)
+    }
+
+    @Test
+    fun testGetCurrentSpeedReadsEngineDirectlyWithFallback() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+        // No speed property set yet -> safe fallback of 1f.
+        assertNull(MPVLib.getPropertyDouble("speed"))
+        assertEquals(1f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        // Direct engine speed change is reflected immediately without setSpeed() or loadFile().
+        MPVLib.setPropertyDouble("speed", 1.75)
+        assertEquals(1.75f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        // Simulate long-press capture -> 2x -> restore.
+        val capturedSpeed = viewModel.getCurrentSpeed()
+        viewModel.setSpeed(2.0)
+        assertEquals(2.0f, viewModel.getCurrentSpeed(), 1e-6f)
+        viewModel.setSpeed(capturedSpeed.toDouble())
+        assertEquals(1.75f, viewModel.getCurrentSpeed(), 1e-6f)
+
+        viewModel.engine.destroy()
     }
 
     @Test
