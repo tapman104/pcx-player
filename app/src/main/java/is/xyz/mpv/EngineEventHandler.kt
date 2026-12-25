@@ -23,6 +23,18 @@ data class PlaybackProgress(
     val durationSec: Double = 0.0,
 )
 
+/**
+ * Snapshot of mpv playback lifecycle events for the current loaded file.
+ * [loadGeneration] increments monotonically on every [reset] so stale events
+ * from a previous file can never satisfy the current file's shutter state.
+ */
+data class PlaybackLifecycleState(
+    val loadGeneration: Long = 0L,
+    val fileLoaded: Boolean = false,
+    val hasRestarted: Boolean = false,
+    val hasEnded: Boolean = false,
+)
+
 enum class TrackType {
     Audio,
     Subtitle
@@ -68,6 +80,9 @@ class EngineEventHandler : MPVLib.EventObserver {
     private val _playbackProgress = MutableStateFlow(PlaybackProgress())
     val playbackProgress: StateFlow<PlaybackProgress> = _playbackProgress.asStateFlow()
 
+    private val _lifecycleState = MutableStateFlow(PlaybackLifecycleState())
+    val lifecycleState: StateFlow<PlaybackLifecycleState> = _lifecycleState.asStateFlow()
+
     private val lock = Any()
 
     var currentGeometry: VideoGeometry = VideoGeometry()
@@ -85,6 +100,8 @@ class EngineEventHandler : MPVLib.EventObserver {
     private var lastEmitMs: Long? = null
 
     private var isSeeking: Boolean = false
+
+    private var currentLifecycle: PlaybackLifecycleState = PlaybackLifecycleState()
 
     internal var nowMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
 
@@ -125,9 +142,13 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     override fun event(eventId: Int) {
         when (eventId) {
+            MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> onFileLoaded()
             MPVLib.MpvEvent.MPV_EVENT_SEEK -> onSeekStarted()
-            MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> onPlaybackRestart()
-            MPVLib.MpvEvent.MPV_EVENT_END_FILE -> flushPendingProgress()
+            MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
+                Log.i("SeekTiming", "MPV_EVENT_PLAYBACK_RESTART ts=${SystemClock.elapsedRealtime()}ms")
+                onPlaybackRestart()
+            }
+            MPVLib.MpvEvent.MPV_EVENT_END_FILE -> onEndFile()
         }
     }
 
@@ -183,6 +204,12 @@ class EngineEventHandler : MPVLib.EventObserver {
         return true
     }
 
+    private fun onFileLoaded() {
+        synchronized(lock) {
+            updateLifecycleLocked { it.copy(fileLoaded = true) }
+        }
+    }
+
     private fun onSeekStarted() {
         synchronized(lock) {
             isSeeking = true
@@ -194,14 +221,22 @@ class EngineEventHandler : MPVLib.EventObserver {
             isSeeking = false
             lastEmitMs = null
             publishIfStaleLocked()
+            updateLifecycleLocked { it.copy(hasRestarted = true) }
         }
     }
 
-    private fun flushPendingProgress() {
+    private fun onEndFile() {
         synchronized(lock) {
             isSeeking = false
             publishIfStaleLocked()
+            updateLifecycleLocked { it.copy(hasEnded = true) }
         }
+    }
+
+    private fun updateLifecycleLocked(transform: (PlaybackLifecycleState) -> PlaybackLifecycleState) {
+        val updated = transform(currentLifecycle)
+        currentLifecycle = updated
+        _lifecycleState.value = updated
     }
 
     private fun publishIfStaleLocked(): Boolean {
@@ -234,6 +269,10 @@ class EngineEventHandler : MPVLib.EventObserver {
         synchronized(lock) {
             clearGeometryLocked()
             clearProgressLocked()
+            val nextGen = currentLifecycle.loadGeneration + 1L
+            val resetLifecycle = PlaybackLifecycleState(loadGeneration = nextGen)
+            currentLifecycle = resetLifecycle
+            _lifecycleState.value = resetLifecycle
         }
     }
 

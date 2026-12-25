@@ -1,5 +1,7 @@
 package `is`.xyz.mpv.ui
 
+import android.os.SystemClock
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.DragInteraction
@@ -134,6 +136,7 @@ fun PlayerSeekBar(
                 if (isDragging && !isAwaitingSeek) {
                     val targetPosition = dragPosition.toDouble()
                     isAwaitingSeek = true
+                    Log.i("SeekTiming", "onSeek ts=${SystemClock.elapsedRealtime()}ms target=$targetPosition")
                     onSeek(targetPosition)
                 }
             },
@@ -204,4 +207,4 @@ fun PlayerSeekBar(
 }
 
 private const val SEEK_MATCH_TOLERANCE_SEC = 1.0
-private const val SEEK_PENDING_TIMEOUT_MS = 750L
+private const val SEEK_PENDING_TIMEOUT_MS = 350L

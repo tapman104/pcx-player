@@ -109,12 +109,6 @@ private data class LangTrackRestoreTuple(
     val restoreState: PlaybackRestoreState,
 )
 
-private data class PositionRestoreTarget(
-    val loadId: Long,
-    val positionSec: Double,
-    val hasDuration: Boolean,
-)
-
 internal fun matchesLanguage(trackLang: String?, targetCode: String): Boolean {
     if (trackLang.isNullOrBlank()) return false
     val cleanedTrackLang = trackLang.trim()
@@ -160,14 +154,20 @@ class PlayerViewModel(
     private val _isLoadingNewFile = MutableStateFlow(false)
     val isLoadingNewFile: StateFlow<Boolean> = _isLoadingNewFile.asStateFlow()
 
+    // Dedicated visual shutter covering VideoSurface until the current load restarts playback.
+    // Separate from isLoadingNewFile so PlayerActivity's keep-screen-on policy is unaffected.
+    private val _isShutterVisible = MutableStateFlow(false)
+    val isShutterVisible: StateFlow<Boolean> = _isShutterVisible.asStateFlow()
+
+    @Volatile
+    private var activeLoadGeneration: Long = -1L
+
     private val audioRestore = TrackRestoreTracker()
     private val subtitleRestore = TrackRestoreTracker()
 
     private val _restoreState = MutableStateFlow<PlaybackRestoreState>(PlaybackRestoreState.Idle)
     // Prevents re-seeking to the saved position on subsequent collector emissions for the same loadId.
     private var appliedPositionOnReadyLoadId: Long = -1L
-    // Re-issues the saved seek once duration arrives if an early pre-demux seek was ignored, without overriding user seeks.
-    private var confirmedPositionAfterDurationLoadId: Long = -1L
     private var lastPositionSavedAtMs: Long = 0L
     private var lastSavedPositionSec: Double? = null
     internal var nowMsProvider: () -> Long = { System.currentTimeMillis() }
@@ -303,35 +303,40 @@ class PlayerViewModel(
                 }
             }
         }
-        // Restore per-video saved position once the engine reaches Ready and duration is known.
+        // Resume saved position with fast keyframe seek once initialized, and hide the shutter
+        // on the first PLAYBACK_RESTART (or END_FILE/failure) for the current load generation.
         scope.launch {
             combine(
                 engine.status.distinctUntilChanged { old, new ->
-                    (old is EngineStatus.Ready) == (new is EngineStatus.Ready)
+                    (old is EngineStatus.Ready) == (new is EngineStatus.Ready) &&
+                        (old is EngineStatus.Failed) == (new is EngineStatus.Failed) &&
+                        (old is EngineStatus.DestroyFailed) == (new is EngineStatus.DestroyFailed)
                 },
                 _restoreState,
+                eventHandler.lifecycleState,
                 eventHandler.playbackProgress.distinctUntilChanged { old, new ->
                     (old.durationSec > 0.0) == (new.durationSec > 0.0)
                 },
-            ) { status, restoreState, progress ->
+            ) { status, restoreState, lifecycle, progress ->
+                if (status is EngineStatus.Failed || status is EngineStatus.DestroyFailed) {
+                    _isShutterVisible.value = false
+                    return@combine null
+                }
+                if (lifecycle.loadGeneration != activeLoadGeneration) return@combine null
+                if (lifecycle.hasEnded || lifecycle.hasRestarted) {
+                    _isShutterVisible.value = false
+                }
                 if (status !is EngineStatus.Ready) return@combine null
                 val loaded = restoreState as? PlaybackRestoreState.Loaded ?: return@combine null
                 val saved = loaded.saved ?: return@combine null
                 if (!shouldRestorePosition(saved.positionSec)) return@combine null
-                PositionRestoreTarget(loaded.loadId, saved.positionSec, progress.durationSec > 0.0)
+                if (!lifecycle.fileLoaded && progress.durationSec <= 0.0) return@combine null
+                loaded.loadId to saved.positionSec
             }.collect { target ->
-                val (loadId, savedPositionSec, hasDuration) = target ?: return@collect
+                val (loadId, savedPositionSec) = target ?: return@collect
                 if (appliedPositionOnReadyLoadId != loadId) {
                     appliedPositionOnReadyLoadId = loadId
-                    if (hasDuration) {
-                        confirmedPositionAfterDurationLoadId = loadId
-                    }
-                    engine.seekTo(savedPositionSec)
-                } else if (confirmedPositionAfterDurationLoadId != loadId && hasDuration) {
-                    confirmedPositionAfterDurationLoadId = loadId
-                    if (eventHandler.currentPositionSec < 1.0) {
-                        engine.seekTo(savedPositionSec)
-                    }
+                    engine.seekToKeyframe(savedPositionSec)
                 }
             }
         }
@@ -488,8 +493,10 @@ class PlayerViewModel(
         audioRestore.userSelected = false
         // FIX #5: Set isLoadingNewFile true before calling engine.playFile
         _isLoadingNewFile.value = true
+        _isShutterVisible.value = true
         _restoreState.value = PlaybackRestoreState.Loading(loadId, path)
         engine.playFile(path)
+        activeLoadGeneration = eventHandler.lifecycleState.value.loadGeneration
         scope.launch {
             val saved = playbackStateRepository.getPlaybackState(path)
             // Guard against a stale async Room result overwriting a newer loadFile().
@@ -513,13 +520,11 @@ class PlayerViewModel(
 
     fun seekTo(positionSec: Double) {
         Log.i(TAG, "seekTo: $positionSec")
-        _restoreState.value.loadIdOrNull?.let { confirmedPositionAfterDurationLoadId = it }
-        engine.seekToKeyframe(positionSec)
+        engine.seekTo(positionSec)
     }
 
     fun seekBy(offsetSec: Double) {
         Log.i(TAG, "seekBy: $offsetSec")
-        _restoreState.value.loadIdOrNull?.let { confirmedPositionAfterDurationLoadId = it }
         engine.seekBy(offsetSec)
     }
 
@@ -686,8 +691,7 @@ class PlayerViewModel(
         val savedPos = restoreState.saved?.positionSec ?: 0.0
         if (shouldRestorePosition(savedPos)) {
             if (appliedPositionOnReadyLoadId != restoreState.loadId) return
-            if (throttled && durationSec > 0.0 && confirmedPositionAfterDurationLoadId != restoreState.loadId) return
-            if (confirmedPositionAfterDurationLoadId != restoreState.loadId && currentPos < 1.0) return
+            if (currentPos < 1.0) return
         }
         if (throttled) {
             val nowMs = nowMsProvider()

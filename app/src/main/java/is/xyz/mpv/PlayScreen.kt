@@ -225,6 +225,13 @@ fun PlayScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Opaque shutter above VideoSurface while initial/restored playback is pending.
+        // Keeps SurfaceView continuously mounted and attached.
+        VideoShutterHost(
+            isVisibleFlow = viewModel.isShutterVisible,
+            modifier = Modifier.fillMaxSize()
+        )
+
         if (!isPipMode) {
             // Mid layer: unified gesture surface
             Box(
@@ -738,6 +745,25 @@ private fun PlayerBottomBarHost(
         onDisplayModeClick = onDisplayModeClick,
         modifier = modifier
     )
+}
+
+/**
+ * Narrow collection point for the visual restoration shutter so shutter changes
+ * do not trigger recomposition of PlayScreen or recreate VideoSurface.
+ */
+@Composable
+private fun VideoShutterHost(
+    isVisibleFlow: StateFlow<Boolean>,
+    modifier: Modifier = Modifier,
+) {
+    val isVisible by isVisibleFlow.collectAsState()
+    if (isVisible) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        )
+    }
 }
 
 /**

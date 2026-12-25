@@ -174,10 +174,11 @@ class PlaybackStateTest {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
             viewModel.loadFile(path, "anime.mkv")
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
 
-            // Saved position seek is issued on Ready
+            // Saved position seek is issued once file initialization is available
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "125.5", "absolute+exact") }
+                MPVLib.executedCommands.any { it == listOf("seek", "125.5", "absolute+keyframes") }
             }
 
             // Emit track-list where global preferences ("en" -> 1, "es" -> 3) also have matches
@@ -240,9 +241,10 @@ class PlaybackStateTest {
         try {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
             viewModel.loadFile(path)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
 
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "42", "absolute+exact") }
+                MPVLib.executedCommands.any { it == listOf("seek", "42", "absolute+keyframes") }
             }
 
             val trackListNode = MPVNode.ArrayNode(
@@ -479,14 +481,15 @@ class PlaybackStateTest {
             MPVLib.executedCommands.clear()
 
             viewModel.loadFile(path)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
 
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "75.5", "absolute+exact") }
+                MPVLib.executedCommands.any { it == listOf("seek", "75.5", "absolute+keyframes") }
             }
             assertEquals(
-                "Expected exactly one absolute exact seek to saved position 75.5",
+                "Expected exactly one keyframe seek to saved position 75.5",
                 1,
-                MPVLib.executedCommands.count { it == listOf("seek", "75.5", "absolute+exact") },
+                MPVLib.executedCommands.count { it == listOf("seek", "75.5", "absolute+keyframes") },
             )
         } finally {
             testScope.cancel()
@@ -780,8 +783,9 @@ class PlaybackStateTest {
             // 5. Complete file B's repository response -> only B's saved state is applied
             gateB.complete(Unit)
             withTimeout(2000) { completedB.await() }
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "222.5", "absolute+exact") } &&
+                MPVLib.executedCommands.any { it == listOf("seek", "222.5", "absolute+keyframes") } &&
                     MPVLib.getPropertyString("aid") == "3" &&
                     MPVLib.getPropertyString("sid") == "5"
             }
@@ -802,19 +806,17 @@ class PlaybackStateTest {
             MPVLib.eventProperty("sid", "1")
             MPVLib.eventProperty("track-list", tracksB)
             waitUntil {
-                MPVLib.executedCommands.count { it == listOf("seek", "222.5", "absolute+exact") } == 2 &&
-                    MPVLib.setPropertyStringCalls.count { it == ("aid" to "3") } == 2 &&
+                MPVLib.setPropertyStringCalls.count { it == ("aid" to "3") } == 2 &&
                     MPVLib.setPropertyStringCalls.count { it == ("sid" to "5") } == 2
             }
             MPVLib.eventProperty("aid", "3")
             MPVLib.eventProperty("sid", "5")
             MPVLib.eventProperty("time-pos", 222.5)
 
-            // 7. Verify A's stale state was never applied and B's state was applied with exact commands & counts
+            // 7. Verify A's stale state was never applied and B's state was applied once for seek (no duplicate on duration)
             assertEquals(
                 listOf(
-                    listOf("seek", "222.5", "absolute+exact"),
-                    listOf("seek", "222.5", "absolute+exact"),
+                    listOf("seek", "222.5", "absolute+keyframes"),
                 ),
                 MPVLib.executedCommands.filter { it.firstOrNull() == "seek" },
             )
@@ -1016,8 +1018,9 @@ class PlaybackStateTest {
             // Finish Room read with old saved tracks (2/4) -> must NOT override user's selection.
             gate.complete(Unit)
             withTimeout(2000) { completed.await() }
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
             waitUntil {
-                MPVLib.executedCommands.any { it == listOf("seek", "30", "absolute+exact") }
+                MPVLib.executedCommands.any { it == listOf("seek", "30", "absolute+keyframes") }
             }
             assertEquals("7", MPVLib.getPropertyString("aid"))
             assertEquals("9", MPVLib.getPropertyString("sid"))
@@ -1057,30 +1060,39 @@ class PlaybackStateTest {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
             MPVLib.executedCommands.clear()
 
-            // File A: early seek before duration arrives, position still < 1.0 -> re-seeks once duration arrives.
+            // File A: no seek before file init/duration; single keyframe seek once initialized; late duration does not duplicate.
             viewModel.loadFile(pathA)
+            delay(20)
+            assertEquals(
+                0,
+                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+keyframes") },
+            )
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
             waitUntil {
-                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+exact") } == 1
+                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+keyframes") } == 1
             }
             MPVLib.eventProperty("duration", 240.0)
-            waitUntil {
-                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+exact") } == 2
-            }
-
-            // File B: user seeks manually before duration arrives -> confirmation seek is suppressed.
-            viewModel.loadFile(pathB)
-            waitUntil {
-                MPVLib.executedCommands.count { it == listOf("seek", "120", "absolute+exact") } == 1
-            }
-            viewModel.seekTo(15.0)
-            MPVLib.eventProperty("duration", 300.0)
-            withTimeout(2000) { viewModel.playbackProgress.first { it.durationSec == 300.0 } }
+            withTimeout(2000) { viewModel.playbackProgress.first { it.durationSec == 240.0 } }
             delay(30)
             assertEquals(
                 1,
-                MPVLib.executedCommands.count { it == listOf("seek", "120", "absolute+exact") },
+                MPVLib.executedCommands.count { it == listOf("seek", "90", "absolute+keyframes") },
             )
-            assertTrue(MPVLib.executedCommands.any { it == listOf("seek", "15", "absolute+keyframes") })
+
+            // File B: duration alone also triggers the single keyframe restoration seek without duplicating on FILE_LOADED.
+            viewModel.loadFile(pathB)
+            MPVLib.eventProperty("duration", 300.0)
+            waitUntil {
+                MPVLib.executedCommands.count { it == listOf("seek", "120", "absolute+keyframes") } == 1
+            }
+            viewModel.seekTo(15.0)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED)
+            delay(30)
+            assertEquals(
+                1,
+                MPVLib.executedCommands.count { it == listOf("seek", "120", "absolute+keyframes") },
+            )
+            assertTrue(MPVLib.executedCommands.any { it == listOf("seek", "15", "absolute+exact") })
         } finally {
             testScope.cancel()
             viewModel.engine.destroy()
