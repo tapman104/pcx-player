@@ -170,6 +170,7 @@ open class MpvEngine(
         MPVLib.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
         MPVLib.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
         MPVLib.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+        MPVLib.observeProperty("eof-reached", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
     }
 
     private fun observeTrackProperties() {
@@ -313,6 +314,13 @@ open class MpvEngine(
 
     protected open fun observeProperties() {
         MPVLib.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING)
+    }
+
+    override fun eventProperty(property: String, value: Boolean) {
+        // NOTE: If playlist/auto-advance is added later, guard this against non-terminal items.
+        if (property == "eof-reached" && value) {
+            _playbackEnded.tryEmit(Unit)
+        }
     }
 
     override fun event(eventId: Int) {

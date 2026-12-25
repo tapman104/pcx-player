@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import `is`.xyz.mpv.state.VideoTransform
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 
@@ -1324,6 +1325,35 @@ class MpvEngineTest {
             MPVLib.getPropertyBoolean("pause"),
             eventHandler.trackState.value.isPaused,
         )
+
+        engine.destroy()
+    }
+
+    @Test
+    fun eofReachedTrue_emitsPlaybackEndedWithoutEndFileEvent() {
+        val eventHandler = EngineEventHandler()
+        val context = createTestContext()
+        val engine = MpvEngine(context, eventHandler)
+        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+
+        assertTrue(
+            "MpvEngine must observe eof-reached as MPV_FORMAT_FLAG",
+            MPVLib.observedProperties.contains("eof-reached" to MPVLib.MpvFormat.MPV_FORMAT_FLAG),
+        )
+
+        val emitted = mutableListOf<Unit>()
+        kotlinx.coroutines.runBlocking {
+            val collector = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+                engine.playbackEnded.collect { emitted.add(Unit) }
+            }
+            MPVLib.eventProperty("pause", true)
+            MPVLib.eventProperty("eof-reached", false)
+            assertEquals(0, emitted.size)
+
+            MPVLib.eventProperty("eof-reached", true)
+            assertEquals(1, emitted.size)
+            collector.cancel()
+        }
 
         engine.destroy()
     }

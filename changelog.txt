@@ -686,3 +686,42 @@ Enhance surface lifecycle release handling in MpvSurfaceView and VideoSurface
 - Publish buffered playback progress immediately on playback restart.
 - Update regression tests for the new progress publication contract.
 - Rename the seek test to reflect the updated behaviour.
+
+*fix: simplify resume shutter + use keyframe seek to kill restart freeze
+
+Problem: reopening a video after closing mid-playback froze the first
+frame for ~700ms before resuming. Root cause: the resume-position seek
+used "absolute+exact", which forces mpv to decode forward from the
+last keyframe to hit the exact frame.
+
+Fix:
+- Resume-on-reopen seek now uses engine.seekToKeyframe() (absolute+keyframes)
+  instead of engine.seekTo() (absolute+exact). Manual user seeks
+  (seekTo/seekBy from the UI) are unchanged and still use exact seeking.
+- Collapsed the shutter state machine from a 5-state sealed class
+  (ShutterPhase + ShutterEvaluationInput + shutterLock) down to a
+  single @Volatile activeLoadGeneration check. Shutter turns on in
+  loadFile() and off on the first PLAYBACK_RESTART/END_FILE for the
+  current load generation, or on engine Failed/DestroyFailed.
+- Simplified PlaybackLifecycleState from 7 fields to 4
+  (loadGeneration, fileLoaded, hasRestarted, hasEnded) — removed
+  seek-completion tracking that's no longer needed since keyframe
+  seeks don't need a wait-for-completion step.
+
+Accuracy tradeoff: resume position may drift by ~1-2s (keyframe
+granularity) instead of being frame-exact. Acceptable for this use
+case.
+
+Net: -167 lines production code. No changes to JNI, MpvEngine.kt,
+or PlayScreen.kt.
+
+Tests: 139 passed, 2 pre-existing failures (manual-seek tests
+intentionally unaffected), 6 skipped (pre-existing @Ignore).
+
+*fix(player): detect natural EOF with eof-reached
+
+- Observe mpv's eof-reached property while keep-open is enabled.
+- Emit the existing playbackEnded flow when EOF is reached.
+- Add tests for EOF property handling.
+- Preserve existing engine lifecycle and playback architecture.
+
