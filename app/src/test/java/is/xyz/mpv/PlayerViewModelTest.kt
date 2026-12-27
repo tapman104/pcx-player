@@ -612,6 +612,53 @@ class PlayerViewModelTest {
         viewModel.engine.destroy()
     }
 
+    @Test
+    fun testProgressUiStateGatesHighFrequencyUpdatesAndPipOverrides() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+        var fakeNowMs = 0L
+        viewModel.eventHandler.nowMsProvider = { fakeNowMs }
+
+        // Default state: idle (2000ms throttle)
+        viewModel.eventHandler.onPropertyDouble("time-pos", 1.0)
+        fakeNowMs = 300L
+        viewModel.eventHandler.onPropertyDouble("time-pos", 1.3)
+        assertEquals(1.0, viewModel.playbackProgress.value.positionSec, 0.001)
+
+        // Controls visible -> high-frequency (flushes stale 1.3 and uses 200ms throttle)
+        viewModel.setProgressUiState(controlsVisible = true, isSeekBarDragging = false, isPipMode = false)
+        assertEquals(1.3, viewModel.playbackProgress.value.positionSec, 0.001)
+        fakeNowMs = 500L
+        viewModel.eventHandler.onPropertyDouble("time-pos", 1.5)
+        assertEquals(1.5, viewModel.playbackProgress.value.positionSec, 0.001)
+
+        // Dragging alone (controls hidden) -> high-frequency
+        viewModel.setProgressUiState(controlsVisible = false, isSeekBarDragging = true, isPipMode = false)
+        fakeNowMs = 700L
+        viewModel.eventHandler.onPropertyDouble("time-pos", 1.7)
+        assertEquals(1.7, viewModel.playbackProgress.value.positionSec, 0.001)
+
+        // PiP overrides both controlsVisible and isSeekBarDragging -> idle (2000ms throttle)
+        viewModel.setProgressUiState(controlsVisible = true, isSeekBarDragging = true, isPipMode = true)
+        fakeNowMs = 1_200L
+        viewModel.eventHandler.onPropertyDouble("time-pos", 2.2)
+        assertEquals(1.7, viewModel.playbackProgress.value.positionSec, 0.001)
+        fakeNowMs = 2_700L
+        viewModel.eventHandler.onPropertyDouble("time-pos", 3.7)
+        assertEquals(3.7, viewModel.playbackProgress.value.positionSec, 0.001)
+
+        // Controls hidden and not dragging -> idle
+        viewModel.setProgressUiState(controlsVisible = false, isSeekBarDragging = false, isPipMode = false)
+        fakeNowMs = 3_200L
+        viewModel.eventHandler.onPropertyDouble("time-pos", 4.2)
+        assertEquals(3.7, viewModel.playbackProgress.value.positionSec, 0.001)
+
+        viewModel.engine.destroy()
+    }
+
     companion object {
         private val testCounter = AtomicInteger(0)
     }

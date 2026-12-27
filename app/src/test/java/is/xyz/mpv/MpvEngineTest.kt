@@ -218,6 +218,7 @@ class MpvEngineTest {
     fun testInitFailureWithDestroyFailureClearsFieldsAndRetryDestroySucceeds() {
         var fakeClockMs = 0L
         val eventHandler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = {
                 fakeClockMs += 200L
                 fakeClockMs
@@ -317,6 +318,7 @@ class MpvEngineTest {
     fun testInitFailureWithDestroySuccessClearsFieldsImmediately() {
         var fakeClockMs = 0L
         val eventHandler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = {
                 fakeClockMs += 200L
                 fakeClockMs

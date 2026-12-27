@@ -8,13 +8,16 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -68,6 +71,18 @@ private data class EngineDisplayState(
     val isReady: Boolean,
     val displayState: VideoDisplayState,
     val geometry: VideoGeometry = VideoGeometry(),
+)
+
+private data class PositionRestoreDecision(
+    val hideShutter: Boolean = false,
+    val seekTarget: Pair<Long, Double>? = null,
+)
+
+private data class TrackRestoreInput(
+    val restoreState: PlaybackRestoreState,
+    val preferredLang: String?,
+    val tracks: List<Track>,
+    val selectedTrackId: Int?,
 )
 
 private sealed interface PlaybackRestoreState {
@@ -153,7 +168,6 @@ class PlayerViewModel(
     private val _restoreState = MutableStateFlow<PlaybackRestoreState>(PlaybackRestoreState.Idle)
     // Prevents re-seeking to the saved position on subsequent collector emissions for the same loadId.
     private var appliedPositionOnReadyLoadId: Long = -1L
-    private var lastPositionSavedAtMs: Long = 0L
     private var lastSavedPositionSec: Double? = null
     internal var nowMsProvider: () -> Long = { System.currentTimeMillis() }
 
@@ -276,110 +290,77 @@ class PlayerViewModel(
                 },
             ) { status, restoreState, lifecycle, progress ->
                 if (status is EngineStatus.Failed || status is EngineStatus.DestroyFailed) {
-                    _isShutterVisible.value = false
-                    return@combine null
+                    return@combine PositionRestoreDecision(hideShutter = true)
                 }
-                if (lifecycle.loadGeneration != activeLoadGeneration) return@combine null
-                if (lifecycle.hasEnded || lifecycle.hasRestarted) {
+                if (lifecycle.loadGeneration != activeLoadGeneration) {
+                    return@combine PositionRestoreDecision()
+                }
+                val hideShutter = lifecycle.hasEnded || lifecycle.hasRestarted
+                val loaded = restoreState as? PlaybackRestoreState.Loaded
+                val saved = loaded?.saved
+                val seekTarget = if (
+                    status is EngineStatus.Ready &&
+                    loaded != null &&
+                    saved != null &&
+                    shouldRestorePosition(saved.positionSec) &&
+                    (lifecycle.fileLoaded || progress.durationSec > 0.0)
+                ) {
+                    loaded.loadId to saved.positionSec
+                } else {
+                    null
+                }
+                PositionRestoreDecision(hideShutter = hideShutter, seekTarget = seekTarget)
+            }.collect { decision ->
+                if (decision.hideShutter) {
                     _isShutterVisible.value = false
                 }
-                if (status !is EngineStatus.Ready) return@combine null
-                val loaded = restoreState as? PlaybackRestoreState.Loaded ?: return@combine null
-                val saved = loaded.saved ?: return@combine null
-                if (!shouldRestorePosition(saved.positionSec)) return@combine null
-                if (!lifecycle.fileLoaded && progress.durationSec <= 0.0) return@combine null
-                loaded.loadId to saved.positionSec
-            }.collect { target ->
-                val (loadId, savedPositionSec) = target ?: return@collect
+                val (loadId, savedPositionSec) = decision.seekTarget ?: return@collect
                 if (appliedPositionOnReadyLoadId != loadId) {
                     appliedPositionOnReadyLoadId = loadId
                     engine.seekToKeyframe(savedPositionSec)
                 }
             }
         }
-        // Periodically persist playback position (throttled so Room is not written on every tick).
+        // Periodically persist playback position only while ready and playing (zero wakeups when paused).
         scope.launch {
-            eventHandler.playbackProgress.collect { progress ->
-                saveCurrentProgress(throttled = true, durationSec = progress.durationSec)
-            }
+            uiState
+                .map { it.isEngineReady && it.isPlaying == true }
+                .distinctUntilChanged()
+                .collectLatest { isActivelyPlaying ->
+                    if (!isActivelyPlaying) return@collectLatest
+                    while (true) {
+                        delay(POSITION_SAVE_INTERVAL_MS)
+                        saveCurrentProgress()
+                    }
+                }
+        }
+        // Clear isLoadingNewFile on the first post-load mpv event, even while engine/restore is still loading.
+        scope.launch {
+            eventHandler.trackState
+                .filter { it.isPaused != null || it.audioTracks.isNotEmpty() || it.subtitleTracks.isNotEmpty() }
+                .collect {
+                    if (_isLoadingNewFile.value) {
+                        _isLoadingNewFile.value = false
+                    }
+                }
         }
         // alang/slang/forced reselection are hints to mpv and only work when the
         // file's own track metadata carries a matching language tag — no fallback
         // chain needed, let mpv's own selection (or the match in (B)) handle it.
-        scope.launch {
-            var lastAudioTracks: List<Track>? = null
-            var lastSelectedAudioId: Int? = null
-            var lastAudioLang: String? = null
-            var lastSubTracks: List<Track>? = null
-            var lastSelectedSubId: Int? = null
-            var lastSubLang: String? = null
-            var lastRestoreState: PlaybackRestoreState? = null
-            var lastReady = false
-
-            combine(
-                engine.status.distinctUntilChanged { old, new ->
-                    (old is EngineStatus.Ready) == (new is EngineStatus.Ready)
-                },
-                preferredAudioLang,
-                preferredSubtitleLang,
-                eventHandler.trackState,
-                _restoreState,
-            ) { status, audioLang, subLang, trackState, restoreState ->
-                // Clear isLoadingNewFile even while engine/restore is still loading.
-                if (_isLoadingNewFile.value &&
-                    (trackState.isPaused != null || trackState.audioTracks.isNotEmpty() || trackState.subtitleTracks.isNotEmpty())
-                ) {
-                    _isLoadingNewFile.value = false
-                }
-                val isReady = status is EngineStatus.Ready
-                if (!isReady || restoreState is PlaybackRestoreState.Loading) {
-                    lastReady = isReady
-                    return@combine
-                }
-                val baseChanged = !lastReady || restoreState != lastRestoreState
-                val audioChanged = baseChanged ||
-                    audioLang != lastAudioLang ||
-                    trackState.audioTracks != lastAudioTracks ||
-                    trackState.selectedAudioId != lastSelectedAudioId
-                val subChanged = baseChanged ||
-                    subLang != lastSubLang ||
-                    trackState.subtitleTracks != lastSubTracks ||
-                    trackState.selectedSubtitleId != lastSelectedSubId
-
-                lastReady = true
-                lastRestoreState = restoreState
-                lastAudioLang = audioLang
-                lastAudioTracks = trackState.audioTracks
-                lastSelectedAudioId = trackState.selectedAudioId
-                lastSubLang = subLang
-                lastSubTracks = trackState.subtitleTracks
-                lastSelectedSubId = trackState.selectedSubtitleId
-
-                val saved = (restoreState as? PlaybackRestoreState.Loaded)?.saved
-                if (audioChanged) {
-                    restoreTrack(
-                        savedId = saved?.audioTrackId,
-                        tracks = trackState.audioTracks,
-                        selectedTrackId = trackState.selectedAudioId,
-                        preferredLang = audioLang,
-                        restoreState = restoreState,
-                        tracker = audioRestore,
-                        selectFn = engine::selectAudioTrack,
-                    )
-                }
-                if (subChanged) {
-                    restoreTrack(
-                        savedId = saved?.subtitleTrackId,
-                        tracks = trackState.subtitleTracks,
-                        selectedTrackId = trackState.selectedSubtitleId,
-                        preferredLang = subLang,
-                        restoreState = restoreState,
-                        tracker = subtitleRestore,
-                        selectFn = engine::selectSubtitleTrack,
-                    )
-                }
-            }.collect {}
-        }
+        launchTrackRestore(
+            preferredLangFlow = preferredAudioLang,
+            tracksSelector = { it.audioTracks to it.selectedAudioId },
+            savedIdSelector = { it?.audioTrackId },
+            tracker = audioRestore,
+            selectFn = engine::selectAudioTrack,
+        )
+        launchTrackRestore(
+            preferredLangFlow = preferredSubtitleLang,
+            tracksSelector = { it.subtitleTracks to it.selectedSubtitleId },
+            savedIdSelector = { it?.subtitleTrackId },
+            tracker = subtitleRestore,
+            selectFn = engine::selectSubtitleTrack,
+        )
         initEngine()
     }
 
@@ -452,7 +433,6 @@ class PlayerViewModel(
         Log.i(TAG, "loadFile: name=$name")
         AppLogger.i(TAG, "Loading file: $name")
         val loadId = (_restoreState.value.loadIdOrNull ?: 0L) + 1L
-        lastPositionSavedAtMs = nowMsProvider()
         lastSavedPositionSec = null
         _explicitFileName.value = name
         _videoDisplayState.value = VideoDisplayState()
@@ -481,6 +461,12 @@ class PlayerViewModel(
                 }
             }
         }
+    }
+
+    fun currentRawPositionSec(): Double = eventHandler.currentPositionSec
+
+    fun setProgressUiState(controlsVisible: Boolean, isSeekBarDragging: Boolean, isPipMode: Boolean) {
+        eventHandler.setHighFrequencyUpdates(!isPipMode && (controlsVisible || isSeekBarDragging))
     }
 
     fun togglePlayPause() {
@@ -613,6 +599,48 @@ class PlayerViewModel(
             }
     }
 
+    private fun launchTrackRestore(
+        preferredLangFlow: StateFlow<String?>,
+        tracksSelector: (TrackState) -> Pair<List<Track>, Int?>,
+        savedIdSelector: (PlaybackStateEntity?) -> Int?,
+        tracker: TrackRestoreTracker,
+        selectFn: (Int) -> Unit,
+    ) {
+        scope.launch {
+            combine(
+                engine.status.map { it is EngineStatus.Ready }.distinctUntilChanged(),
+                preferredLangFlow,
+                eventHandler.trackState.map(tracksSelector).distinctUntilChanged(),
+                _restoreState,
+            ) { isReady, preferredLang, (tracks, selectedTrackId), restoreState ->
+                if (!isReady || restoreState is PlaybackRestoreState.Loading) {
+                    null
+                } else {
+                    TrackRestoreInput(
+                        restoreState = restoreState,
+                        preferredLang = preferredLang,
+                        tracks = tracks,
+                        selectedTrackId = selectedTrackId,
+                    )
+                }
+            }
+                .distinctUntilChanged()
+                .filterNotNull()
+                .collect { input ->
+                    val saved = (input.restoreState as? PlaybackRestoreState.Loaded)?.saved
+                    restoreTrack(
+                        savedId = savedIdSelector(saved),
+                        tracks = input.tracks,
+                        selectedTrackId = input.selectedTrackId,
+                        preferredLang = input.preferredLang,
+                        restoreState = input.restoreState,
+                        tracker = tracker,
+                        selectFn = selectFn,
+                    )
+                }
+        }
+    }
+
     private fun shouldRestorePosition(saved: Double): Boolean = saved > 0.0
 
     private fun restoreTrack(
@@ -654,27 +682,27 @@ class PlayerViewModel(
 
     private fun saveCurrentProgress(
         targetScope: CoroutineScope = scope,
-        throttled: Boolean = false,
         durationSec: Double = eventHandler.currentDurationSec,
     ) {
-        if (throttled && (!engine.isReady || uiState.value.isPlaying != true)) return
         val restoreState = _restoreState.value as? PlaybackRestoreState.Loaded ?: return
         val path = restoreState.videoPath
         val currentPos = eventHandler.currentPositionSec
-        if (currentPos <= 0.0 || currentPos == lastSavedPositionSec) return
+        if (currentPos <= 0.0) return
+        val positionToSave = if (durationSec > 0.0 && currentPos >= durationSec - END_OF_FILE_EPSILON_SEC) {
+            0.0
+        } else {
+            currentPos
+        }
+        if (positionToSave == lastSavedPositionSec) return
         val savedPos = restoreState.saved?.positionSec ?: 0.0
         if (shouldRestorePosition(savedPos)) {
             if (appliedPositionOnReadyLoadId != restoreState.loadId) return
+            // Prevents an early, not-yet-settled near-zero position (reported by mpv right after the restore seek, before playback catches up) from overwriting the real saved progress.
             if (currentPos < 1.0) return
         }
-        if (throttled) {
-            val nowMs = nowMsProvider()
-            if (nowMs - lastPositionSavedAtMs < POSITION_SAVE_INTERVAL_MS) return
-            lastPositionSavedAtMs = nowMs
-        }
         targetScope.launch {
-            playbackStateRepository.updatePosition(path, currentPos)
-            lastSavedPositionSec = currentPos
+            playbackStateRepository.updatePosition(path, positionToSave)
+            lastSavedPositionSec = positionToSave
         }
     }
 
@@ -694,6 +722,7 @@ class PlayerViewModel(
     companion object {
         private const val TAG = "PlayerViewModel"
         private const val POSITION_SAVE_INTERVAL_MS = 30_000L
+        private const val END_OF_FILE_EPSILON_SEC = 2.0
 
         fun factory(appContext: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {

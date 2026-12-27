@@ -189,6 +189,14 @@ fun PlayScreen(
         }
     }
 
+    LaunchedEffect(controlsVisible, isSeekBarDragging, isPipMode) {
+        viewModel.setProgressUiState(
+            controlsVisible = controlsVisible,
+            isSeekBarDragging = isSeekBarDragging,
+            isPipMode = isPipMode,
+        )
+    }
+
     LaunchedEffect(controlsVisible) {
         onControlsVisibilityChanged?.invoke(controlsVisible)
         if (!controlsVisible) {
@@ -250,7 +258,7 @@ fun PlayScreen(
                     onSeekGestureStart = {
                         gestureState.value = gestureState.value.copy(
                             doubleTapAccumulatedDelta = 0.0,
-                            seekStartSec = viewModel.playbackProgress.value.positionSec,
+                            seekStartSec = viewModel.currentRawPositionSec(),
                             seekAccumulatedDelta = 0.0,
                         )
                     },
@@ -557,7 +565,7 @@ private fun handleSeekByGesture(
             val anchorSec = when {
                 isSameDirection -> state.doubleTapStartSec
                 isCurrentDoubleTap -> (currentIndicator as GestureIndicator.Seek).targetPositionSec
-                else -> progress.positionSec
+                else -> viewModel.currentRawPositionSec()
             }
 
             val nextAccumulated = if (isSameDirection) {

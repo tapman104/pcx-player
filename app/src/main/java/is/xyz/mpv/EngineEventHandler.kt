@@ -101,6 +101,8 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     private var isSeeking: Boolean = false
 
+    private var highFrequencyUpdates: Boolean = false
+
     private var currentLifecycle: PlaybackLifecycleState = PlaybackLifecycleState()
 
     internal var nowMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
@@ -186,7 +188,12 @@ class EngineEventHandler : MPVLib.EventObserver {
                     }
                     val now = nowMsProvider()
                     val prev = lastEmitMs
-                    if (prev != null && now - prev < PROGRESS_THROTTLE_MS) {
+                    val throttleMs = if (highFrequencyUpdates) {
+                        PROGRESS_THROTTLE_MS
+                    } else {
+                        PROGRESS_THROTTLE_IDLE_MS
+                    }
+                    if (prev != null && now - prev < throttleMs) {
                         return true
                     }
                     lastEmitMs = now
@@ -202,6 +209,26 @@ class EngineEventHandler : MPVLib.EventObserver {
             _playbackProgress.value = PlaybackProgress(currentPositionSec, currentDurationSec)
         }
         return true
+    }
+
+    /**
+     * Controls how frequently "time-pos" updates are re-published to [playbackProgress].
+     *
+     * When [enabled] is true (e.g. controls visible or seek bar dragging), updates are throttled
+     * to [PROGRESS_THROTTLE_MS]. When false (controls hidden or PiP), updates are throttled to
+     * [PROGRESS_THROTTLE_IDLE_MS] to minimize wakeups and recompositions.
+     *
+     * Transitioning from false to true immediately flushes any stale buffered position (unless
+     * a seek is in flight) so newly shown UI does not lag behind playback.
+     */
+    fun setHighFrequencyUpdates(enabled: Boolean) {
+        synchronized(lock) {
+            if (highFrequencyUpdates == enabled) return
+            highFrequencyUpdates = enabled
+            if (enabled && !isSeeking) {
+                publishIfStaleLocked()
+            }
+        }
     }
 
     private fun onFileLoaded() {
@@ -368,6 +395,7 @@ class EngineEventHandler : MPVLib.EventObserver {
     companion object {
         private const val TAG = "EngineEventHandler"
         private const val PROGRESS_THROTTLE_MS = 200L
+        private const val PROGRESS_THROTTLE_IDLE_MS = 2_000L
 
         /**
          * Parses the raw "track-list" [MPVNode] into a list of [Track].

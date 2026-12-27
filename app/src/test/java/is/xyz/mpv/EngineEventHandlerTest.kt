@@ -360,6 +360,7 @@ class EngineEventHandlerTest {
     fun testConcurrentPropertyDoubleAndClearProgressKeepStateConsistent() {
         val fakeClockMs = AtomicLong(0L)
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeClockMs.addAndGet(200L) }
         }
 
@@ -385,6 +386,7 @@ class EngineEventHandlerTest {
     fun testConcurrentPropertyUpdatesKeepStateConsistent() {
         val fakeClockMs = AtomicLong(0L)
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeClockMs.addAndGet(200L) }
         }
 
@@ -417,6 +419,7 @@ class EngineEventHandlerTest {
     fun testConcurrentPropertyUpdatesAndResetKeepStateConsistent() {
         val fakeClockMs = AtomicLong(0L)
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeClockMs.addAndGet(200L) }
         }
 
@@ -450,6 +453,7 @@ class EngineEventHandlerTest {
     fun testFirstEventAtClockZeroEmitsAndSubsequentEventsInside200msThrottle() {
         var fakeNowMs = 0L
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeNowMs }
         }
         val emissions = mutableListOf<PlaybackProgress>()
@@ -495,6 +499,7 @@ class EngineEventHandlerTest {
     fun testClearProgressAndResetClearThrottleWindowAtZeroAndNonZeroClock() {
         var fakeNowMs = 0L
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeNowMs }
         }
         val emissions = mutableListOf<PlaybackProgress>()
@@ -546,6 +551,7 @@ class EngineEventHandlerTest {
     fun testSeekAndPlaybackCompletionEventsEmitWithoutDuplicates() {
         var fakeNowMs = 1_000L
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeNowMs }
         }
         val emissions = mutableListOf<PlaybackProgress>()
@@ -663,6 +669,7 @@ class EngineEventHandlerTest {
     fun testSeekSuppressesProvisionalTimePosUntilPlaybackRestartPublishesBufferedPositionAndResumesThrottle() {
         var fakeNowMs = 1_000L
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeNowMs }
         }
         val emissions = mutableListOf<PlaybackProgress>()
@@ -753,6 +760,7 @@ class EngineEventHandlerTest {
     fun testSeekWhereRealTimePosArrivesAfterPlaybackRestartIsNotThrottled() {
         var fakeNowMs = 1_000L
         val handler = EngineEventHandler().apply {
+            setHighFrequencyUpdates(true)
             nowMsProvider = { fakeNowMs }
         }
         val emissions = mutableListOf<PlaybackProgress>()
@@ -893,5 +901,151 @@ class EngineEventHandlerTest {
         // Verify reset() also cleared isSeeking and throttle window so post-reset time-pos emits immediately
         assertTrue(handler.onPropertyDouble("time-pos", 5.0))
         assertEquals(PlaybackProgress(5.0, 0.0), handler.playbackProgress.value)
+    }
+
+    @Test
+    fun testDefaultIdleModeThrottlesTimePosTo2000ms() {
+        var fakeNowMs = 0L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        // First event emits immediately even with high-frequency updates disabled (default)
+        assertTrue(handler.onPropertyDouble("time-pos", 1.0))
+        assertEquals(listOf(PlaybackProgress(1.0, 0.0)), emissions)
+
+        // Events inside 2000ms update raw currentPositionSec (for save/restore) but do not emit
+        fakeNowMs = 200L
+        assertTrue(handler.onPropertyDouble("time-pos", 1.2))
+        assertEquals(1.2, handler.currentPositionSec, 0.001)
+        assertEquals(1, emissions.size)
+
+        fakeNowMs = 1_000L
+        assertTrue(handler.onPropertyDouble("time-pos", 2.0))
+        assertEquals(2.0, handler.currentPositionSec, 0.001)
+        assertEquals(1, emissions.size)
+
+        fakeNowMs = 1_999L
+        assertTrue(handler.onPropertyDouble("time-pos", 2.999))
+        assertEquals(2.999, handler.currentPositionSec, 0.001)
+        assertEquals(1, emissions.size)
+
+        // At 2000ms elapsed, emits the latest position
+        fakeNowMs = 2_000L
+        assertTrue(handler.onPropertyDouble("time-pos", 3.0))
+        assertEquals(2, emissions.size)
+        assertEquals(PlaybackProgress(3.0, 0.0), emissions.last())
+
+        // Subsequent update inside next 2000ms window is throttled again
+        fakeNowMs = 2_500L
+        assertTrue(handler.onPropertyDouble("time-pos", 3.5))
+        assertEquals(3.5, handler.currentPositionSec, 0.001)
+        assertEquals(2, emissions.size)
+    }
+
+    @Test
+    fun testTogglingHighFrequencyFlushesStalePositionAndSwitchesThrottleWindow() {
+        var fakeNowMs = 0L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        // Idle mode: emit at t = 0, buffer update at t = 500
+        handler.onPropertyDouble("time-pos", 10.0)
+        fakeNowMs = 500L
+        handler.onPropertyDouble("time-pos", 10.5)
+        assertEquals(1, emissions.size)
+        assertEquals(10.0, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Enabling high-frequency mode immediately flushes buffered 10.5 at t = 600
+        fakeNowMs = 600L
+        handler.setHighFrequencyUpdates(true)
+        assertEquals(2, emissions.size)
+        assertEquals(PlaybackProgress(10.5, 0.0), emissions.last())
+
+        // Redundant call does not re-emit
+        handler.setHighFrequencyUpdates(true)
+        assertEquals(2, emissions.size)
+
+        // 200ms throttle now applies
+        fakeNowMs = 799L
+        handler.onPropertyDouble("time-pos", 10.799)
+        assertEquals(2, emissions.size)
+        fakeNowMs = 800L
+        handler.onPropertyDouble("time-pos", 10.8)
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(10.8, 0.0), emissions.last())
+
+        // Disabling high-frequency mode returns to 2000ms throttle
+        fakeNowMs = 900L
+        handler.setHighFrequencyUpdates(false)
+        fakeNowMs = 1_500L
+        handler.onPropertyDouble("time-pos", 11.5)
+        assertEquals(3, emissions.size)
+        fakeNowMs = 2_800L
+        handler.onPropertyDouble("time-pos", 12.8)
+        assertEquals(4, emissions.size)
+        assertEquals(PlaybackProgress(12.8, 0.0), emissions.last())
+
+        // reset() must not clear the UI-driven high-frequency preference
+        handler.setHighFrequencyUpdates(true)
+        handler.reset()
+        fakeNowMs = 3_000L
+        handler.onPropertyDouble("time-pos", 1.0)
+        fakeNowMs = 3_200L
+        handler.onPropertyDouble("time-pos", 1.2)
+        assertEquals(PlaybackProgress(1.2, 0.0), handler.playbackProgress.value)
+    }
+
+    @Test
+    fun testSeekPublishesImmediatelyInIdleModeAndHighFreqToggleRespectsIsSeeking() {
+        var fakeNowMs = 1_000L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        handler.onPropertyDouble("duration", 300.0)
+        handler.onPropertyDouble("time-pos", 10.0)
+        assertEquals(2, emissions.size)
+
+        // Seek while high-frequency updates are disabled
+        fakeNowMs = 1_050L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        fakeNowMs = 1_060L
+        handler.onPropertyDouble("time-pos", 90.0)
+        assertEquals(2, emissions.size)
+
+        // Enabling high-frequency mid-seek must not leak provisional position
+        fakeNowMs = 1_065L
+        handler.setHighFrequencyUpdates(true)
+        assertEquals(2, emissions.size)
+        handler.setHighFrequencyUpdates(false)
+
+        // PLAYBACK_RESTART immediately publishes buffered position despite 2000ms idle window
+        fakeNowMs = 1_070L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+        assertEquals(3, emissions.size)
+        assertEquals(PlaybackProgress(90.0, 300.0), emissions.last())
+
+        // Idle 2000ms throttle resumes from PLAYBACK_RESTART timestamp (1_070L)
+        fakeNowMs = 1_500L
+        handler.onPropertyDouble("time-pos", 90.43)
+        assertEquals(3, emissions.size)
+        fakeNowMs = 3_070L
+        handler.onPropertyDouble("time-pos", 92.0)
+        assertEquals(4, emissions.size)
+        assertEquals(PlaybackProgress(92.0, 300.0), emissions.last())
     }
 }

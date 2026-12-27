@@ -33,6 +33,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal fun shouldKeepScreenOn(uiState: PlayerUiState): Boolean =
@@ -240,35 +242,30 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    var lastPipKey: PipParamsKey? = null
-                    var lastKeepOn: Boolean? = null
-                    var lastOrientation: OrientationState? = null
                     try {
-                        combine(viewModel.uiState, viewModel.orientationState) { ui, orientation ->
-                            val keepOn = shouldKeepScreenOn(ui)
-                            if (keepOn != lastKeepOn) {
-                                lastKeepOn = keepOn
-                                applyKeepScreenOn(keepOn)
-                            }
-                            if (orientation != lastOrientation) {
-                                lastOrientation = orientation
-                                applyOrientation(orientation)
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                val pipKey = PipParamsKey(
-                                    isPlaying = ui.isPlaying == true,
-                                    videoWidth = orientation.videoWidth,
-                                    videoHeight = orientation.videoHeight,
-                                    videoRotationDegrees = orientation.videoRotationDegrees,
-                                )
-                                if (pipKey != lastPipKey) {
-                                    lastPipKey = pipKey
-                                    updatePipParams()
-                                }
-                            }
-                        }.collect {}
+                        viewModel.uiState
+                            .map(::shouldKeepScreenOn)
+                            .distinctUntilChanged()
+                            .collect(::applyKeepScreenOn)
                     } finally {
                         applyKeepScreenOn(false)
+                    }
+                }
+                launch {
+                    viewModel.orientationState.collect(::applyOrientation)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    launch {
+                        combine(viewModel.uiState, viewModel.orientationState) { ui, orientation ->
+                            PipParamsKey(
+                                isPlaying = ui.isPlaying == true,
+                                videoWidth = orientation.videoWidth,
+                                videoHeight = orientation.videoHeight,
+                                videoRotationDegrees = orientation.videoRotationDegrees,
+                            )
+                        }
+                            .distinctUntilChanged()
+                            .collect { updatePipParams() }
                     }
                 }
                 launch {
