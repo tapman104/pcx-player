@@ -55,14 +55,6 @@ data class OrientationState(
     val manualOverride: OrientationMode? = null,
 )
 
-private data class SubAndLangPrefs(
-    val status: EngineStatus,
-    val fontSize: Int,
-    val pos: Int,
-    val audioLang: String?,
-    val subLang: String?,
-)
-
 private class TrackRestoreTracker {
     // Prevents global language preferences from overriding a manual or per-video track selection.
     @Volatile
@@ -101,13 +93,6 @@ private val PlaybackRestoreState.videoPathOrNull: String?
         is PlaybackRestoreState.Loading -> videoPath
         is PlaybackRestoreState.Loaded -> videoPath
     }
-
-private data class LangTrackRestoreTuple(
-    val status: EngineStatus,
-    val lang: String?,
-    val trackState: TrackState,
-    val restoreState: PlaybackRestoreState,
-)
 
 internal fun matchesLanguage(trackLang: String?, targetCode: String): Boolean {
     if (trackLang.isNullOrBlank()) return false
@@ -275,34 +260,6 @@ class PlayerViewModel(
                     engine.setVideoDisplayState(state.displayState)
                 }
         }
-        // FIX #3: Combine engine.status with committed subtitle and language preferences to re-apply on preference emission when Ready
-        scope.launch {
-            combine(
-                engine.status,
-                subFontSize,
-                subPos,
-                preferredAudioLang,
-                preferredSubtitleLang,
-            ) { status, fontSize, pos, audioLang, subLang ->
-                SubAndLangPrefs(status, fontSize, pos, audioLang, subLang)
-            }.collect { (status, fontSize, pos, audioLang, subLang) ->
-                if (status is EngineStatus.Ready) {
-                    engine.setSubFontSize(fontSize)
-                    engine.setSubPos(pos)
-                    engine.setAudioLang(audioLang)
-                    engine.setSubtitleLang(subLang)
-                }
-            }
-        }
-        scope.launch {
-            combine(engine.status, preferencesRepository.decoderMode) { status, mode ->
-                status to mode
-            }.distinctUntilChanged().collect { (status, mode) ->
-                if (status is EngineStatus.Ready) {
-                    engine.setDecoderMode(mode)
-                }
-            }
-        }
         // Resume saved position with fast keyframe seek once initialized, and hide the shutter
         // on the first PLAYBACK_RESTART (or END_FILE/failure) for the current load generation.
         scope.launch {
@@ -350,70 +307,78 @@ class PlayerViewModel(
         // file's own track metadata carries a matching language tag — no fallback
         // chain needed, let mpv's own selection (or the match in (B)) handle it.
         scope.launch {
+            var lastAudioTracks: List<Track>? = null
+            var lastSelectedAudioId: Int? = null
+            var lastAudioLang: String? = null
+            var lastSubTracks: List<Track>? = null
+            var lastSelectedSubId: Int? = null
+            var lastSubLang: String? = null
+            var lastRestoreState: PlaybackRestoreState? = null
+            var lastReady = false
+
             combine(
                 engine.status.distinctUntilChanged { old, new ->
                     (old is EngineStatus.Ready) == (new is EngineStatus.Ready)
                 },
                 preferredAudioLang,
-                eventHandler.trackState.distinctUntilChanged { old, new ->
-                    old.audioTracks == new.audioTracks &&
-                        old.selectedAudioId == new.selectedAudioId
-                },
-                _restoreState,
-            ) { status, lang, trackState, restoreState ->
-                LangTrackRestoreTuple(status, lang, trackState, restoreState)
-            }.collect { (status, lang, trackState, restoreState) ->
-                if (status !is EngineStatus.Ready) return@collect
-                if (restoreState is PlaybackRestoreState.Loading) return@collect
-                val savedId = (restoreState as? PlaybackRestoreState.Loaded)?.saved?.audioTrackId
-                restoreTrack(
-                    savedId = savedId,
-                    tracks = trackState.audioTracks,
-                    selectedTrackId = trackState.selectedAudioId,
-                    preferredLang = lang,
-                    restoreState = restoreState,
-                    tracker = audioRestore,
-                    selectFn = engine::selectAudioTrack,
-                )
-            }
-        }
-        scope.launch {
-            combine(
-                engine.status.distinctUntilChanged { old, new ->
-                    (old is EngineStatus.Ready) == (new is EngineStatus.Ready)
-                },
                 preferredSubtitleLang,
-                eventHandler.trackState.distinctUntilChanged { old, new ->
-                    old.subtitleTracks == new.subtitleTracks &&
-                        old.selectedSubtitleId == new.selectedSubtitleId
-                },
+                eventHandler.trackState,
                 _restoreState,
-            ) { status, lang, trackState, restoreState ->
-                LangTrackRestoreTuple(status, lang, trackState, restoreState)
-            }.collect { (status, lang, trackState, restoreState) ->
-                if (status !is EngineStatus.Ready) return@collect
-                if (restoreState is PlaybackRestoreState.Loading) return@collect
-                val savedId = (restoreState as? PlaybackRestoreState.Loaded)?.saved?.subtitleTrackId
-                restoreTrack(
-                    savedId = savedId,
-                    tracks = trackState.subtitleTracks,
-                    selectedTrackId = trackState.selectedSubtitleId,
-                    preferredLang = lang,
-                    restoreState = restoreState,
-                    tracker = subtitleRestore,
-                    selectFn = engine::selectSubtitleTrack,
-                )
-            }
-        }
-        // FIX #5: Clear isLoadingNewFile when first post-load pause or track-list event arrives
-        scope.launch {
-            eventHandler.trackState.collect { tracks ->
-                if (_isLoadingNewFile.value) {
-                    if (tracks.isPaused != null || tracks.audioTracks.isNotEmpty() || tracks.subtitleTracks.isNotEmpty()) {
-                        _isLoadingNewFile.value = false
-                    }
+            ) { status, audioLang, subLang, trackState, restoreState ->
+                // Clear isLoadingNewFile even while engine/restore is still loading.
+                if (_isLoadingNewFile.value &&
+                    (trackState.isPaused != null || trackState.audioTracks.isNotEmpty() || trackState.subtitleTracks.isNotEmpty())
+                ) {
+                    _isLoadingNewFile.value = false
                 }
-            }
+                val isReady = status is EngineStatus.Ready
+                if (!isReady || restoreState is PlaybackRestoreState.Loading) {
+                    lastReady = isReady
+                    return@combine
+                }
+                val baseChanged = !lastReady || restoreState != lastRestoreState
+                val audioChanged = baseChanged ||
+                    audioLang != lastAudioLang ||
+                    trackState.audioTracks != lastAudioTracks ||
+                    trackState.selectedAudioId != lastSelectedAudioId
+                val subChanged = baseChanged ||
+                    subLang != lastSubLang ||
+                    trackState.subtitleTracks != lastSubTracks ||
+                    trackState.selectedSubtitleId != lastSelectedSubId
+
+                lastReady = true
+                lastRestoreState = restoreState
+                lastAudioLang = audioLang
+                lastAudioTracks = trackState.audioTracks
+                lastSelectedAudioId = trackState.selectedAudioId
+                lastSubLang = subLang
+                lastSubTracks = trackState.subtitleTracks
+                lastSelectedSubId = trackState.selectedSubtitleId
+
+                val saved = (restoreState as? PlaybackRestoreState.Loaded)?.saved
+                if (audioChanged) {
+                    restoreTrack(
+                        savedId = saved?.audioTrackId,
+                        tracks = trackState.audioTracks,
+                        selectedTrackId = trackState.selectedAudioId,
+                        preferredLang = audioLang,
+                        restoreState = restoreState,
+                        tracker = audioRestore,
+                        selectFn = engine::selectAudioTrack,
+                    )
+                }
+                if (subChanged) {
+                    restoreTrack(
+                        savedId = saved?.subtitleTrackId,
+                        tracks = trackState.subtitleTracks,
+                        selectedTrackId = trackState.selectedSubtitleId,
+                        preferredLang = subLang,
+                        restoreState = restoreState,
+                        tracker = subtitleRestore,
+                        selectFn = engine::selectSubtitleTrack,
+                    )
+                }
+            }.collect {}
         }
         initEngine()
     }
@@ -441,6 +406,10 @@ class PlayerViewModel(
                     ),
                 )
                 if (engine.isReady) {
+                    engine.setSubFontSize(preferencesRepository.subFontSize.first())
+                    engine.setSubPos(preferencesRepository.subPos.first())
+                    engine.setAudioLang(preferencesRepository.preferredAudioLang.first())
+                    engine.setSubtitleLang(preferencesRepository.preferredSubtitleLang.first())
                     Log.i(TAG, "Engine init success with profile: ${profile.name}")
                     AppLogger.i(TAG, "Engine init success with profile: ${profile.name}")
                 }
@@ -584,6 +553,7 @@ class PlayerViewModel(
     }
 
     fun commitSubFontSize(size: Int) {
+        engine.setSubFontSize(size)
         scope.launch {
             preferencesRepository.setSubFontSize(size)
         }
@@ -594,18 +564,21 @@ class PlayerViewModel(
     }
 
     fun commitSubPos(pos: Int) {
+        engine.setSubPos(pos)
         scope.launch {
             preferencesRepository.setSubPos(pos)
         }
     }
 
     internal fun commitAudioLang(code: String?) {
+        engine.setAudioLang(code)
         scope.launch {
             preferencesRepository.setPreferredAudioLang(code)
         }
     }
 
     internal fun commitSubtitleLang(code: String?) {
+        engine.setSubtitleLang(code)
         scope.launch {
             preferencesRepository.setPreferredSubtitleLang(code)
         }
@@ -618,6 +591,7 @@ class PlayerViewModel(
     }
 
     fun setDecoderMode(mode: DecoderMode) {
+        engine.setDecoderMode(mode)
         scope.launch {
             preferencesRepository.setDecoderMode(mode)
         }

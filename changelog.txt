@@ -725,3 +725,32 @@ intentionally unaffected), 6 skipped (pre-existing @Ignore).
 - Add tests for EOF property handling.
 - Preserve existing engine lifecycle and playback architecture.
 
+
+*27.12.2026
+
+*perf(player): remove redundant collectors in PlayerViewModel and PlayerActivity
+
+Battery/performance cleanup — fewer redundant background collectors and
+unnecessary re-evaluations, with no behavior changes or new abstractions.
+
+- Removed duplicate decoderMode combine collector and the 4-way
+  subtitle/language preference combine collector in PlayerViewModel.kt.
+  Initial subtitle/language prefs are now applied once inside initEngine()
+  when the engine is Ready, and each commit*/setDecoderMode method applies
+  only its own setter directly to MpvEngine.
+- Merged 3 separate eventHandler.trackState collectors (audio restore,
+  subtitle restore, _isLoadingNewFile clear) into 1 combine collector in
+  PlayerViewModel.kt, with per-track field guards (audioChanged / subChanged)
+  so unrelated trackState updates do not trigger redundant restoreTrack()
+  calls (fixing an intermittent restore race found during testing).
+- Merged 4 separate repeatOnLifecycle(STARTED) collectors in
+  PlayerActivity.kt (PiP params, keep-screen-on, orientation, playback-ended)
+  into 1 repeatOnLifecycle(STARTED) block with local per-concern guards and
+  guaranteed FLAG_KEEP_SCREEN_ON cleanup on ON_STOP.
+- Updated DecoderModeTest.kt to assert the initial hwdec option via
+  MPVLib.setOptionStringCalls instead of the removed duplicate property write.
+- Updated PlayerViewModelTest.kt's pause-state test to await uiState combine
+  emissions with withTimeout/first instead of reading uiState.value
+  synchronously across threads.
+
+

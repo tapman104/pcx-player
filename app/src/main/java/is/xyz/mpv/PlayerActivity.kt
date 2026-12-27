@@ -33,8 +33,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal fun shouldKeepScreenOn(uiState: PlayerUiState): Boolean =
@@ -81,10 +79,7 @@ class PlayerActivity : ComponentActivity() {
 
         loadFromIntent(intent)
 
-        collectOrientationState()
-        collectPipState()
-        collectKeepScreenOnState()
-        collectPlaybackEnded()
+        collectPlayerState()
 
         setContent {
             PotatoTheme {
@@ -241,19 +236,45 @@ class PlayerActivity : ComponentActivity() {
         return builder.build()
     }
 
-    private fun collectPipState() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    private fun collectPlayerState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(viewModel.uiState, viewModel.orientationState) { ui, orientation ->
-                    PipParamsKey(
-                        isPlaying = ui.isPlaying == true,
-                        videoWidth = orientation.videoWidth,
-                        videoHeight = orientation.videoHeight,
-                        videoRotationDegrees = orientation.videoRotationDegrees,
-                    )
-                }.distinctUntilChanged().collect {
-                    updatePipParams()
+                launch {
+                    var lastPipKey: PipParamsKey? = null
+                    var lastKeepOn: Boolean? = null
+                    var lastOrientation: OrientationState? = null
+                    try {
+                        combine(viewModel.uiState, viewModel.orientationState) { ui, orientation ->
+                            val keepOn = shouldKeepScreenOn(ui)
+                            if (keepOn != lastKeepOn) {
+                                lastKeepOn = keepOn
+                                applyKeepScreenOn(keepOn)
+                            }
+                            if (orientation != lastOrientation) {
+                                lastOrientation = orientation
+                                applyOrientation(orientation)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val pipKey = PipParamsKey(
+                                    isPlaying = ui.isPlaying == true,
+                                    videoWidth = orientation.videoWidth,
+                                    videoHeight = orientation.videoHeight,
+                                    videoRotationDegrees = orientation.videoRotationDegrees,
+                                )
+                                if (pipKey != lastPipKey) {
+                                    lastPipKey = pipKey
+                                    updatePipParams()
+                                }
+                            }
+                        }.collect {}
+                    } finally {
+                        applyKeepScreenOn(false)
+                    }
+                }
+                launch {
+                    viewModel.playbackEnded.collect {
+                        finish()
+                    }
                 }
             }
         }
@@ -266,38 +287,11 @@ class PlayerActivity : ComponentActivity() {
         val videoRotationDegrees: Int,
     )
 
-    private fun collectKeepScreenOnState() {
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                try {
-                    viewModel.uiState
-                        .map(::shouldKeepScreenOn)
-                        .distinctUntilChanged()
-                        .collect { keepOn ->
-                            applyKeepScreenOn(keepOn)
-                        }
-                } finally {
-                    applyKeepScreenOn(false)
-                }
-            }
-        }
-    }
-
     private fun applyKeepScreenOn(keepOn: Boolean) {
         if (keepOn) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
-
-    private fun collectPlaybackEnded() {
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.playbackEnded.collect {
-                    finish()
-                }
-            }
         }
     }
 
@@ -320,20 +314,6 @@ class PlayerActivity : ComponentActivity() {
         when {
             uri != null -> viewModel.loadUri(uri)
             path != null -> viewModel.loadFile(path)
-        }
-    }
-
-    /**
-     * Single collector — the only place requestedOrientation is ever written.
-     * Resolved via OrientationController from state the ViewModel exposes.
-     */
-    private fun collectOrientationState() {
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                viewModel.orientationState.collect { state ->
-                    applyOrientation(state)
-                }
-            }
         }
     }
 

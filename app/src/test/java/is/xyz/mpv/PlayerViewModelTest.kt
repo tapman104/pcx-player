@@ -103,11 +103,11 @@ class PlayerViewModelTest {
 
         // 2. mpv reports pause = false: uiState.isPlaying is true
         MPVLib.eventProperty("pause", false)
-        assertEquals(true, viewModel.uiState.value.isPlaying)
+        assertEquals(true, withTimeout(2000) { viewModel.uiState.first { it.isPlaying == true } }.isPlaying)
 
         // 3. mpv reports pause = true: uiState.isPlaying is false
         MPVLib.eventProperty("pause", true)
-        assertEquals(false, viewModel.uiState.value.isPlaying)
+        assertEquals(false, withTimeout(2000) { viewModel.uiState.first { it.isPlaying == false } }.isPlaying)
     }
 
     @Test

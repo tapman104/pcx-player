@@ -144,9 +144,9 @@ class DecoderModeTest {
         try {
             waitUntil { viewModel.engine.status.value is EngineStatus.Ready }
             waitUntil { viewModel.decoderMode.value == DecoderMode.HW }
-            waitUntil { MPVLib.setPropertiesString["hwdec"] == "mediacodec-copy" }
+            waitUntil { MPVLib.setOptionStringCalls.contains("hwdec" to "mediacodec-copy") }
             assertEquals(DecoderMode.HW, viewModel.decoderMode.value)
-            assertEquals("mediacodec-copy", MPVLib.setPropertiesString["hwdec"])
+            assertTrue(MPVLib.setOptionStringCalls.contains("hwdec" to "mediacodec-copy"))
 
             // 2. User changes to HW+ in player menu (MoreOptionsSheet)
             viewModel.setDecoderMode(DecoderMode.HW_PLUS)
