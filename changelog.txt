@@ -754,5 +754,18 @@ unnecessary re-evaluations, with no behavior changes or new abstractions.
   synchronously across threads.
 
 
+*perf(player): throttle idle playbackProgress updates and avoid stale seek anchors
 
+- Throttle EngineEventHandler "time-pos" StateFlow emissions to 2000ms when
+  controls are hidden or in PiP, keeping 200ms while controls are visible or
+  the seek bar is dragging (with immediate flush on false -> true when not
+  seeking and immediate publish on PLAYBACK_RESTART / END_FILE).
+- Forward UI visibility flags directly via PlayerViewModel.setProgressUiState
+  from PlayScreen's single LaunchedEffect instead of maintaining three
+  separate MutableStateFlows and a combine collector.
+- Anchor gesture seeks on PlayerViewModel.currentRawPositionSec() so
+  double-tap and swipe seek starts are not offset by idle throttling.
+  durationSec intentionally continues to read from playbackProgress.value
+  because duration is deduplicated rather than time-throttled, so it is
+  always current.
 
