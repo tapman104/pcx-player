@@ -3,12 +3,17 @@ package `is`.xyz.mpv
 import android.content.Context
 import android.content.ContextWrapper
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,6 +25,26 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 class PlayerViewModelTest {
+
+    private val createdScopes = mutableListOf<CoroutineScope>()
+    private val createdViewModels = mutableListOf<PlayerViewModel>()
+
+    private fun createViewModel(context: Context = createTestContext()): PlayerViewModel {
+        val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        createdScopes.add(testScope)
+        return PlayerViewModel(context, coroutineScope = testScope).also {
+            createdViewModels.add(it)
+        }
+    }
+
+    @After
+    fun tearDown() {
+        createdScopes.forEach { it.cancel() }
+        createdScopes.clear()
+        createdViewModels.forEach { it.engine.destroy() }
+        createdViewModels.clear()
+        MPVLib.clearObservers()
+    }
 
     private fun createTestContext(): ContextWrapper {
         val id = testCounter.incrementAndGet()
@@ -66,8 +91,7 @@ class PlayerViewModelTest {
     @Test
     fun testPlayFileResetsTrackStateOnNewFileLoad() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         // Simulate loaded tracks and playback state from mpv
@@ -94,8 +118,7 @@ class PlayerViewModelTest {
     @Test
     fun testUiStateIsPlayingBeforeAndAfterPauseEvents() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         // 1. Before any pause event has been received: uiState.isPlaying is null
@@ -145,8 +168,7 @@ class PlayerViewModelTest {
     @Test
     fun testSystemDefaultPassesEmptyStringToAlangAndSlang() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
 
         // Wait for engine to initialize
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
@@ -187,8 +209,7 @@ class PlayerViewModelTest {
     @Test
     fun testMidPlaybackLanguageChangeTriggersReselection() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
         assertTrue(viewModel.engine.isReady)
 
@@ -230,8 +251,7 @@ class PlayerViewModelTest {
     @Test
     fun testManualTrackSelectionNotOverriddenByUnrelatedPreferenceEmissions() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
         assertTrue(viewModel.engine.isReady)
 
@@ -247,11 +267,19 @@ class PlayerViewModelTest {
         viewModel.selectAudioTrack(1)
         assertEquals("1", MPVLib.getPropertyString("aid"))
 
-        // User changes unrelated subtitle appearance settings
-        viewModel.commitSubFontSize(70)
-        viewModel.subFontSize.first { it == 70 }
-        viewModel.commitSubPos(85)
-        viewModel.subPos.first { it == 85 }
+        // Keep WhileSubscribed(5000) flows hot before committing so there is no cold-start race.
+        val subFontSizeCollector = launch(start = CoroutineStart.UNDISPATCHED) { viewModel.subFontSize.collect {} }
+        val subPosCollector = launch(start = CoroutineStart.UNDISPATCHED) { viewModel.subPos.collect {} }
+        try {
+            // User changes unrelated subtitle appearance settings
+            viewModel.commitSubFontSize(70)
+            withTimeout(2000) { viewModel.subFontSize.first { it == 70 } }
+            viewModel.commitSubPos(85)
+            withTimeout(2000) { viewModel.subPos.first { it == 85 } }
+        } finally {
+            subFontSizeCollector.cancel()
+            subPosCollector.cancel()
+        }
 
         // Manual audio track selection remains 1, not overridden!
         assertEquals("1", MPVLib.getPropertyString("aid"))
@@ -282,8 +310,7 @@ class PlayerViewModelTest {
     @Test
     fun testMpvLogForwardingAndLevelMapping() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         AppLogger.clear()
@@ -329,8 +356,7 @@ class PlayerViewModelTest {
     @Test
     fun testApplicationLogsDoNotExposeFullPath() {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
 
         AppLogger.clear()
         viewModel.loadFile("/storage/emulated/0/Movies/sample_secret_movie.mkv", "sample_secret_movie.mkv")
@@ -404,8 +430,7 @@ class PlayerViewModelTest {
     @Test
     fun testObserverRemovedOnTeardown() {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
 
         assertEquals(1, MPVLib.registeredLogObservers.size)
 
@@ -420,8 +445,7 @@ class PlayerViewModelTest {
     @Test
     fun testScenario1NormalPinchZoomUpdatesStateAndEngine() {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         viewModel.engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         assertEquals(1.0f, viewModel.currentZoom.value, 0.0f)
@@ -436,8 +460,7 @@ class PlayerViewModelTest {
     @Test
     fun testScenario2ZoomLimitsAreEnforced() {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         viewModel.engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         // Lower limit: 0.5x
@@ -484,8 +507,7 @@ class PlayerViewModelTest {
     @Test
     fun testScenario9EngineInitOrSurfaceAttachmentDoesNotCorruptState() {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         viewModel.engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         viewModel.zoomBy(2.0f)
@@ -500,8 +522,7 @@ class PlayerViewModelTest {
     @Test
     fun testManualSeekToUsesExactAndSeekByRemainsRelative() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
         MPVLib.executedCommands.clear()
 
@@ -517,8 +538,7 @@ class PlayerViewModelTest {
     @Test
     fun testSetSpeedWhenReadyUpdatesCachedSpeedToMatchEngine() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         viewModel.setSpeed(2.0)
@@ -542,8 +562,7 @@ class PlayerViewModelTest {
     @Test
     fun testSetSpeedWhenNotReadyDoesNotUpdateCachedSpeed() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         viewModel.setSpeed(1.5)
@@ -564,8 +583,7 @@ class PlayerViewModelTest {
     @Test
     fun testGetCurrentSpeedReadsEngineDirectlyWithFallback() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         // No speed property set yet -> safe fallback of 1f.
@@ -589,8 +607,7 @@ class PlayerViewModelTest {
     @Test
     fun testLoadFileSyncsCachedSpeedFromActualPostLoadEngineSpeed() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         // Speed persists across file loads in mpv unless mpv itself changes it.
@@ -615,8 +632,7 @@ class PlayerViewModelTest {
     @Test
     fun testProgressUiStateGatesHighFrequencyUpdatesAndPipOverrides() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         // Default state: idle (throttled), initial update publishes immediately
@@ -798,8 +814,7 @@ class PlayerViewModelTest {
     @Test
     fun testExternalSubtitleTrackSyncViaMpvEvents() = runBlocking {
         val context = createTestContext()
-        val testScope = CoroutineScope(Dispatchers.Unconfined)
-        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        val viewModel = createViewModel(context)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
         // Start with embedded English subtitle selected
