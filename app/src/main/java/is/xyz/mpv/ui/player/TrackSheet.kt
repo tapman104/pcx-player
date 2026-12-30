@@ -396,7 +396,14 @@ fun SubtitleTrackSheet(
                     } else {
                         tracks.forEach { track ->
                             val isSelected = !isOffSelected && (selectedTrackId == track.id)
-                            val label = getTrackDisplayName(track)
+                            // ponytail: inline subtitle-only lang formatting to leave AudioTrackSheet and TrackDialogTest untouched; move into getTrackDisplayName when audio wants the same label
+                            val label = if (track.title.isNullOrBlank() && !track.lang.isNullOrBlank()) {
+                                val code = track.lang.trim()
+                                val name = getLanguageDisplayName(code)
+                                if (name.equals(code, ignoreCase = true)) code else "$code - $name"
+                            } else {
+                                getTrackDisplayName(track)
+                            }
 
                             Row(
                                 modifier = Modifier
