@@ -814,3 +814,48 @@ untouched.
 - Keep shared utilities (Theme, TimeFormatter, UriUtils) in is.xyz.mpv.ui and add explicit TimeFormatter imports in moved files
 - Mirror TrackDialogTest under app/src/test/java/is/xyz/mpv/ui/player
 - Update imports in MainActivity, PlayScreen, and PlayerGestureHandler
+
+
+*feat(library): add multi-select mode, share action, and filter sheet view toggle
+
+- Move Grid/List view toggle from HomeScreen top bar into a new View
+  section in LibraryFilterSheet
+- Persist viewMode separately in LibraryFilterPreferences (view_mode)
+  so Reset only affects sort, order, and duration
+- Replace 3-dot overflow menus with long-press multi-select
+  (LibrarySelectionState) across HomeScreen, VideoGrid, VideoList,
+  and VideoItem; delete VideoActionsMenu.kt
+- Add selection border/tint and circular SelectionBadge in both grid
+  and list views
+- Add SelectionTopBar with close button, Select all/Deselect all
+  dropdown, and Share (ACTION_SEND / ACTION_SEND_MULTIPLE with video/*
+  and FLAG_GRANT_READ_URI_PERMISSION) without clearing selection
+- Add pill SelectionActionBar with Copy, Rename (enabled only for
+  single selection), and Delete
+- Extend MediaStoreRepository and MediaLibraryViewModel for multi-item
+  copy, batched delete (MediaStore.createDeleteRequest on API 30+,
+  sequential on API < 30), and ClearSelection event
+
+*refactor(player): simplify lock overlay to single unlock icon button
+
+- Replace the two-pill Locked badge and SlideToUnlock overlay in
+  PlayScreen LockOverlay with a single circular Icons.Filled.Lock
+  IconButton
+- Remove unused SlideToUnlock.kt and now-unused imports in
+  PlayScreen.kt
+
+*test(player): clean up PlayerViewModelTest scope lifecycle and bound preference waits
+
+- Use SupervisorJob() + Dispatchers.Unconfined via createViewModel()
+  across all tests
+- Cancel all test scopes, destroy engines, and clear MPVLib observers
+  in @After tearDown()
+- Wrap unbounded subFontSize.first and subPos.first waits with
+  withTimeout(2000)
+- Keep WhileSubscribed(5000) subtitle flows hot with
+  CoroutineStart.UNDISPATCHED before committing values
+
+*docs(changelog): record ui package split
+
+- Record the is.xyz.mpv.ui split into homescreen and player
+  subpackages in changelog.txt
