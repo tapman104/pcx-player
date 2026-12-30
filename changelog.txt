@@ -806,3 +806,11 @@ unnecessary re-evaluations, with no behavior changes or new abstractions.
 
 No behavior change; PlayerSeekBar.kt and PlayerGestureHandler.kt
 untouched.
+
+*refactor(ui): split ui package into homescreen and player subpackages
+
+- Move home screen and library files to is.xyz.mpv.ui.homescreen: HomeScreen, LibraryFilter, LibraryFilterPreferences, LibrarySearch, VideoActionsMenu, VideoGrid, VideoItem, VideoList
+- Move player UI files to is.xyz.mpv.ui.player: GestureIndicator, MoreOptionsSheet, PlayerBottomBar, PlayerSeekBar, PlayerTopBar, SlideToUnlock, TrackSheet (audio/subtitle sheets used by PlayScreen), VideoSurface
+- Keep shared utilities (Theme, TimeFormatter, UriUtils) in is.xyz.mpv.ui and add explicit TimeFormatter imports in moved files
+- Mirror TrackDialogTest under app/src/test/java/is/xyz/mpv/ui/player
+- Update imports in MainActivity, PlayScreen, and PlayerGestureHandler
