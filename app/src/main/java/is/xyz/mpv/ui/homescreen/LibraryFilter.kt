@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,6 +39,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import `is`.xyz.mpv.feature.library.MediaFile
@@ -122,7 +126,9 @@ fun applyLibraryFilter(videos: List<MediaFile>, filter: LibraryFilterState): Lis
 fun LibraryFilterSheet(
     visible: Boolean,
     filterState: LibraryFilterState,
+    viewMode: LibraryViewMode,
     onFilterChange: (LibraryFilterState) -> Unit,
+    onViewModeChange: (LibraryViewMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
@@ -160,6 +166,21 @@ fun LibraryFilterSheet(
                 }
             }
 
+            FilterSectionTitle("View")
+            FilterChoiceRow(
+                label = "Grid",
+                selected = viewMode == LibraryViewMode.GRID,
+                icon = Icons.Filled.GridView,
+                onClick = { onViewModeChange(LibraryViewMode.GRID) },
+            )
+            FilterChoiceRow(
+                label = "List",
+                selected = viewMode == LibraryViewMode.LIST,
+                icon = Icons.AutoMirrored.Filled.ViewList,
+                onClick = { onViewModeChange(LibraryViewMode.LIST) },
+            )
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
             FilterSectionTitle("Sort by")
             SortBy.entries.forEach { option ->
                 FilterChoiceRow(option.label, filterState.sortBy == option) {
@@ -209,7 +230,12 @@ private fun FilterSectionTitle(title: String) {
 }
 
 @Composable
-private fun FilterChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun FilterChoiceRow(
+    label: String,
+    selected: Boolean,
+    icon: ImageVector? = null,
+    onClick: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -221,6 +247,15 @@ private fun FilterChoiceRow(label: String, selected: Boolean, onClick: () -> Uni
     ) {
         CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
             RadioButton(selected = selected, onClick = onClick)
+        }
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp).size(20.dp),
+            )
         }
         Text(
             text = label,

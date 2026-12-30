@@ -41,6 +41,7 @@ sealed interface MediaLibraryEvent {
     data class LaunchIntentSender(val intentSender: IntentSender) : MediaLibraryEvent
     data object RequestWriteStoragePermission : MediaLibraryEvent
     data class ShowMessage(val message: String) : MediaLibraryEvent
+    data object ClearSelection : MediaLibraryEvent
 }
 
 class MediaLibraryViewModel(
@@ -50,7 +51,13 @@ class MediaLibraryViewModel(
 
     private sealed interface PendingOperation {
         data class Rename(val mediaFile: MediaFile, val newDisplayName: String) : PendingOperation
-        data class Delete(val mediaFile: MediaFile, val isSystemHandled: Boolean) : PendingOperation
+        data class DeleteBatch(
+            val mediaFiles: List<MediaFile>,
+            val isSystemHandled: Boolean,
+            val alreadyDeletedCount: Int = 0,
+            val alreadyFailedCount: Int = 0,
+            val remaining: List<MediaFile> = emptyList(),
+        ) : PendingOperation
     }
 
     private val _uiState = MutableStateFlow(MediaLibraryUiState())
@@ -60,7 +67,7 @@ class MediaLibraryViewModel(
     val events: Flow<MediaLibraryEvent> = _events.receiveAsFlow()
 
     private var queryJob: Job? = null
-    private var pendingCopyVideo: MediaFile? = null
+    private var pendingCopyVideos: List<MediaFile> = emptyList()
     private var pendingOperation: PendingOperation? = null
 
     init {
@@ -159,43 +166,59 @@ class MediaLibraryViewModel(
         }
     }
 
-    fun prepareCopy(mediaFile: MediaFile): Boolean {
+    fun prepareCopy(mediaFiles: List<MediaFile>): Boolean {
+        if (mediaFiles.isEmpty()) return false
         if (_uiState.value.isOperating) {
             viewModelScope.launch {
                 _events.send(MediaLibraryEvent.ShowMessage("Another operation is in progress"))
             }
             return false
         }
-        pendingCopyVideo = mediaFile
+        pendingCopyVideos = mediaFiles
         return true
     }
 
     fun onCopyDestinationSelected(treeUri: Uri?) {
-        val mediaFile = pendingCopyVideo
-        pendingCopyVideo = null
-        if (mediaFile == null || treeUri == null) return
+        val mediaFiles = pendingCopyVideos
+        pendingCopyVideos = emptyList()
+        if (mediaFiles.isEmpty() || treeUri == null) return
         if (_uiState.value.isOperating) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isOperating = true) }
-            val result = try {
-                repository.copyVideoToTree(mediaFile, treeUri)
+            var copiedCount = 0
+            var failedCount = 0
+            var lastFailureMessage: String? = null
+            try {
+                for (mediaFile in mediaFiles) {
+                    when (val result = repository.copyVideoToTree(mediaFile, treeUri)) {
+                        is MediaOperationResult.Success -> copiedCount++
+                        is MediaOperationResult.Failure -> {
+                            failedCount++
+                            lastFailureMessage = result.message
+                        }
+                        is MediaOperationResult.WritePermissionRequired,
+                        is MediaOperationResult.DeleteConfirmationRequired,
+                        is MediaOperationResult.StoragePermissionRequired -> Unit
+                    }
+                }
             } finally {
                 _uiState.update { it.copy(isOperating = false) }
             }
 
-            when (result) {
-                is MediaOperationResult.Success -> {
-                    refreshVideos()
-                    _events.send(MediaLibraryEvent.ShowMessage("Copied \"${mediaFile.displayName}\""))
-                }
-                is MediaOperationResult.Failure -> {
-                    _events.send(MediaLibraryEvent.ShowMessage(result.message))
-                }
-                is MediaOperationResult.WritePermissionRequired,
-                is MediaOperationResult.DeleteConfirmationRequired,
-                is MediaOperationResult.StoragePermissionRequired -> Unit
+            if (copiedCount > 0) {
+                refreshVideos()
+                _events.send(MediaLibraryEvent.ClearSelection)
             }
+
+            val message = when {
+                mediaFiles.size == 1 && copiedCount == 1 -> "Copied \"${mediaFiles.first().displayName}\""
+                mediaFiles.size == 1 -> lastFailureMessage ?: "Failed to copy video"
+                failedCount == 0 -> "Copied $copiedCount videos"
+                copiedCount > 0 -> "Copied $copiedCount of ${mediaFiles.size} videos ($failedCount failed)"
+                else -> lastFailureMessage ?: "Failed to copy ${mediaFiles.size} videos"
+            }
+            _events.send(MediaLibraryEvent.ShowMessage(message))
         }
     }
 
@@ -209,14 +232,20 @@ class MediaLibraryViewModel(
         executeRename(mediaFile, newDisplayName, allowPermissionPrompt = true)
     }
 
-    fun deleteVideo(mediaFile: MediaFile) {
+    fun deleteVideos(mediaFiles: List<MediaFile>) {
+        if (mediaFiles.isEmpty()) return
         if (_uiState.value.isOperating) {
             viewModelScope.launch {
                 _events.send(MediaLibraryEvent.ShowMessage("Another operation is in progress"))
             }
             return
         }
-        executeDelete(mediaFile, allowPermissionPrompt = true)
+        executeDeleteBatch(
+            mediaFiles = mediaFiles,
+            deletedCount = 0,
+            failedCount = 0,
+            allowPermissionPrompt = true,
+        )
     }
 
     fun onIntentSenderResult(granted: Boolean) {
@@ -225,11 +254,30 @@ class MediaLibraryViewModel(
         if (pending == null) return
 
         if (!granted) {
-            if (pending is PendingOperation.Rename ||
-                (pending is PendingOperation.Delete && !pending.isSystemHandled)
-            ) {
-                viewModelScope.launch {
-                    _events.send(MediaLibraryEvent.ShowMessage("Permission denied"))
+            when (pending) {
+                is PendingOperation.Rename -> {
+                    viewModelScope.launch {
+                        _events.send(MediaLibraryEvent.ShowMessage("Permission denied"))
+                    }
+                }
+
+                is PendingOperation.DeleteBatch -> {
+                    if (!pending.isSystemHandled) {
+                        val total = pending.alreadyDeletedCount + pending.alreadyFailedCount +
+                            pending.mediaFiles.size + pending.remaining.size
+                        viewModelScope.launch {
+                            if (pending.alreadyDeletedCount > 0) {
+                                refreshVideos()
+                                _events.send(MediaLibraryEvent.ClearSelection)
+                            }
+                            val msg = if (total == 1) {
+                                "Permission denied"
+                            } else {
+                                "Deleted ${pending.alreadyDeletedCount} of $total videos (permission denied)"
+                            }
+                            _events.send(MediaLibraryEvent.ShowMessage(msg))
+                        }
+                    }
                 }
             }
             return
@@ -244,17 +292,21 @@ class MediaLibraryViewModel(
                 )
             }
 
-            is PendingOperation.Delete -> {
+            is PendingOperation.DeleteBatch -> {
                 if (pending.isSystemHandled) {
                     refreshVideos()
                     viewModelScope.launch {
+                        _events.send(MediaLibraryEvent.ClearSelection)
                         _events.send(
-                            MediaLibraryEvent.ShowMessage("Deleted \"${pending.mediaFile.displayName}\"")
+                            MediaLibraryEvent.ShowMessage(formatDeletedMessage(pending.mediaFiles))
                         )
                     }
                 } else {
-                    executeDelete(
-                        mediaFile = pending.mediaFile,
+                    executeDeleteBatch(
+                        mediaFiles = pending.mediaFiles,
+                        remainingAfterCurrent = pending.remaining,
+                        deletedCount = pending.alreadyDeletedCount,
+                        failedCount = pending.alreadyFailedCount,
                         allowPermissionPrompt = false,
                     )
                 }
@@ -285,9 +337,12 @@ class MediaLibraryViewModel(
                 )
             }
 
-            is PendingOperation.Delete -> {
-                executeDelete(
-                    mediaFile = pending.mediaFile,
+            is PendingOperation.DeleteBatch -> {
+                executeDeleteBatch(
+                    mediaFiles = pending.mediaFiles,
+                    remainingAfterCurrent = pending.remaining,
+                    deletedCount = pending.alreadyDeletedCount,
+                    failedCount = pending.alreadyFailedCount,
                     allowPermissionPrompt = false,
                 )
             }
@@ -295,7 +350,7 @@ class MediaLibraryViewModel(
     }
 
     fun onExternalActionError(message: String) {
-        pendingCopyVideo = null
+        pendingCopyVideos = emptyList()
         pendingOperation = null
         viewModelScope.launch {
             _events.send(MediaLibraryEvent.ShowMessage(message))
@@ -345,48 +400,110 @@ class MediaLibraryViewModel(
         }
     }
 
-    private fun executeDelete(
-        mediaFile: MediaFile,
+    private fun executeDeleteBatch(
+        mediaFiles: List<MediaFile>,
+        remainingAfterCurrent: List<MediaFile> = emptyList(),
+        deletedCount: Int,
+        failedCount: Int,
         allowPermissionPrompt: Boolean,
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isOperating = true) }
-            val result = try {
-                repository.deleteVideo(
-                    mediaFile = mediaFile,
-                    allowPermissionPrompt = allowPermissionPrompt,
-                )
+            var currentDeleted = deletedCount
+            var currentFailed = failedCount
+            var lastFailureMessage: String? = null
+            var pausedForPrompt = false
+            val allQueue = mediaFiles + remainingAfterCurrent
+            val totalCount = currentDeleted + currentFailed + allQueue.size
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    when (val result = repository.deleteVideos(allQueue, allowPermissionPrompt)) {
+                        is MediaOperationResult.DeleteConfirmationRequired -> {
+                            pendingOperation = PendingOperation.DeleteBatch(
+                                mediaFiles = allQueue,
+                                isSystemHandled = true,
+                            )
+                            _events.send(MediaLibraryEvent.LaunchIntentSender(result.intentSender))
+                            pausedForPrompt = true
+                        }
+                        is MediaOperationResult.Success -> {
+                            currentDeleted += allQueue.size
+                        }
+                        is MediaOperationResult.Failure -> {
+                            currentFailed += allQueue.size
+                            lastFailureMessage = result.message
+                        }
+                        is MediaOperationResult.WritePermissionRequired,
+                        is MediaOperationResult.StoragePermissionRequired -> Unit
+                    }
+                } else {
+                    for (index in allQueue.indices) {
+                        val file = allQueue[index]
+                        val allowPromptForFile = if (index < mediaFiles.size) allowPermissionPrompt else true
+                        when (val result = repository.deleteVideo(file, allowPromptForFile)) {
+                            is MediaOperationResult.Success -> {
+                                currentDeleted++
+                            }
+                            is MediaOperationResult.WritePermissionRequired -> {
+                                pendingOperation = PendingOperation.DeleteBatch(
+                                    mediaFiles = listOf(file),
+                                    isSystemHandled = false,
+                                    alreadyDeletedCount = currentDeleted,
+                                    alreadyFailedCount = currentFailed,
+                                    remaining = allQueue.subList(index + 1, allQueue.size),
+                                )
+                                _events.send(MediaLibraryEvent.LaunchIntentSender(result.intentSender))
+                                pausedForPrompt = true
+                                break
+                            }
+                            is MediaOperationResult.StoragePermissionRequired -> {
+                                pendingOperation = PendingOperation.DeleteBatch(
+                                    mediaFiles = allQueue.subList(index, allQueue.size),
+                                    isSystemHandled = false,
+                                    alreadyDeletedCount = currentDeleted,
+                                    alreadyFailedCount = currentFailed,
+                                )
+                                _events.send(MediaLibraryEvent.RequestWriteStoragePermission)
+                                pausedForPrompt = true
+                                break
+                            }
+                            is MediaOperationResult.Failure -> {
+                                currentFailed++
+                                lastFailureMessage = result.message
+                            }
+                            is MediaOperationResult.DeleteConfirmationRequired -> Unit
+                        }
+                    }
+                }
             } finally {
                 _uiState.update { it.copy(isOperating = false) }
             }
 
-            when (result) {
-                is MediaOperationResult.Success -> {
-                    refreshVideos()
-                    _events.send(MediaLibraryEvent.ShowMessage("Deleted \"${mediaFile.displayName}\""))
-                }
+            if (pausedForPrompt) return@launch
 
-                is MediaOperationResult.DeleteConfirmationRequired -> {
-                    pendingOperation = PendingOperation.Delete(mediaFile, isSystemHandled = true)
-                    _events.send(MediaLibraryEvent.LaunchIntentSender(result.intentSender))
-                }
-
-                is MediaOperationResult.WritePermissionRequired -> {
-                    pendingOperation = PendingOperation.Delete(mediaFile, isSystemHandled = false)
-                    _events.send(MediaLibraryEvent.LaunchIntentSender(result.intentSender))
-                }
-
-                is MediaOperationResult.StoragePermissionRequired -> {
-                    pendingOperation = PendingOperation.Delete(mediaFile, isSystemHandled = false)
-                    _events.send(MediaLibraryEvent.RequestWriteStoragePermission)
-                }
-
-                is MediaOperationResult.Failure -> {
-                    _events.send(MediaLibraryEvent.ShowMessage(result.message))
-                }
+            if (currentDeleted > 0) {
+                refreshVideos()
+                _events.send(MediaLibraryEvent.ClearSelection)
             }
+
+            val message = when {
+                totalCount == 1 && currentDeleted == 1 -> formatDeletedMessage(allQueue)
+                totalCount == 1 -> lastFailureMessage ?: "Failed to delete video"
+                currentFailed == 0 -> "Deleted $currentDeleted videos"
+                currentDeleted > 0 -> "Deleted $currentDeleted of $totalCount videos ($currentFailed failed)"
+                else -> lastFailureMessage ?: "Failed to delete $totalCount videos"
+            }
+            _events.send(MediaLibraryEvent.ShowMessage(message))
         }
     }
+
+    private fun formatDeletedMessage(mediaFiles: List<MediaFile>): String =
+        if (mediaFiles.size == 1) {
+            "Deleted \"${mediaFiles.first().displayName}\""
+        } else {
+            "Deleted ${mediaFiles.size} videos"
+        }
 
     companion object {
         fun factory(context: Context): ViewModelProvider.Factory =

@@ -37,10 +37,23 @@ internal class LibraryFilterPreferences(context: Context) {
             .apply()
     }
 
+    fun loadViewMode(): LibraryViewMode {
+        return preferences.getString(KEY_VIEW_MODE, null)
+            ?.let { runCatching { LibraryViewMode.valueOf(it) }.getOrNull() }
+            ?: LibraryViewMode.GRID
+    }
+
+    fun saveViewMode(mode: LibraryViewMode) {
+        preferences.edit()
+            .putString(KEY_VIEW_MODE, mode.name)
+            .apply()
+    }
+
     private companion object {
         const val PREFS_NAME = "library_filter_preferences"
         const val KEY_SORT_BY = "sort_by"
         const val KEY_SORT_ORDER = "sort_order"
         const val KEY_DURATION_FILTER = "duration_filter"
+        const val KEY_VIEW_MODE = "view_mode"
     }
 }

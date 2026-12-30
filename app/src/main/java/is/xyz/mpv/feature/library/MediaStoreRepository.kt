@@ -178,21 +178,33 @@ class MediaStoreRepository(private val context: Context) {
     suspend fun deleteVideo(
         mediaFile: MediaFile,
         allowPermissionPrompt: Boolean = true,
+    ): MediaOperationResult = deleteVideos(listOf(mediaFile), allowPermissionPrompt)
+
+    suspend fun deleteVideos(
+        mediaFiles: List<MediaFile>,
+        allowPermissionPrompt: Boolean = true,
     ): MediaOperationResult = withContext(Dispatchers.IO) {
+        if (mediaFiles.isEmpty()) {
+            return@withContext MediaOperationResult.Success
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return@withContext try {
                 val pendingIntent = MediaStore.createDeleteRequest(
                     context.contentResolver,
-                    listOf(mediaFile.uri),
+                    mediaFiles.map { it.uri },
                 )
                 MediaOperationResult.DeleteConfirmationRequired(pendingIntent.intentSender)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create MediaStore delete request for ${mediaFile.uri}", e)
-                MediaOperationResult.Failure(e.localizedMessage ?: "Failed to delete video", e)
+                Log.e(TAG, "Failed to create MediaStore delete request for ${mediaFiles.size} video(s)", e)
+                val fallbackMsg = if (mediaFiles.size == 1) "Failed to delete video" else "Failed to delete videos"
+                MediaOperationResult.Failure(e.localizedMessage ?: fallbackMsg, e)
             }
         }
+
+        val mediaFile = mediaFiles.first()
 
         if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
             return@withContext try {

@@ -13,13 +13,10 @@ import `is`.xyz.mpv.feature.library.MediaFile
 @Composable
 fun VideoList(
     videos: List<MediaFile>,
-    menuVideo: MediaFile?,
+    selectedIds: Set<Long>,
+    isSelectionMode: Boolean,
     onVideoClick: (MediaFile) -> Unit,
-    onMenuOpen: (MediaFile) -> Unit,
-    onMenuDismiss: () -> Unit,
-    onCopy: (MediaFile) -> Unit,
-    onRename: (MediaFile) -> Unit,
-    onDelete: (MediaFile) -> Unit,
+    onVideoLongClick: (MediaFile) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
 ) {
@@ -34,13 +31,10 @@ fun VideoList(
         ) { video ->
             VideoListItem(
                 mediaFile = video,
-                isMenuOpen = menuVideo?.id == video.id,
+                isSelected = video.id in selectedIds,
+                isSelectionMode = isSelectionMode,
                 onClick = onVideoClick,
-                onMenuOpen = onMenuOpen,
-                onMenuDismiss = onMenuDismiss,
-                onCopy = onCopy,
-                onRename = onRename,
-                onDelete = onDelete,
+                onLongClick = onVideoLongClick,
             )
         }
     }

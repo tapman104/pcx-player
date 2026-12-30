@@ -2,6 +2,8 @@ package `is`.xyz.mpv.ui.homescreen
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,20 +28,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,16 +66,19 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +98,37 @@ import kotlinx.coroutines.launch
 
 enum class LibraryViewMode { GRID, LIST }
 
+@Immutable
+data class LibrarySelectionState(
+    val selectedIds: Set<Long> = emptySet(),
+) {
+    val isSelectionMode: Boolean
+        get() = selectedIds.isNotEmpty()
+
+    val count: Int
+        get() = selectedIds.size
+
+    fun toggleSelection(id: Long): LibrarySelectionState =
+        copy(
+            selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id,
+        )
+
+    fun selectAll(allIds: Collection<Long>): LibrarySelectionState =
+        copy(selectedIds = allIds.toSet())
+
+    fun clearSelection(): LibrarySelectionState =
+        LibrarySelectionState()
+
+    fun retainOnly(validIds: Set<Long>): LibrarySelectionState =
+        if (selectedIds.all { it in validIds }) this
+        else copy(selectedIds = selectedIds.intersect(validIds))
+}
+
+val LibrarySelectionStateSaver: Saver<LibrarySelectionState, LongArray> = Saver(
+    save = { it.selectedIds.toLongArray() },
+    restore = { LibrarySelectionState(it.toSet()) },
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -102,7 +144,8 @@ fun HomeScreen(
     var isSearching by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
 
-    val appContext = LocalContext.current.applicationContext
+    val context = LocalContext.current
+    val appContext = context.applicationContext
     val filterPreferences = remember(appContext) {
         LibraryFilterPreferences(appContext)
     }
@@ -115,10 +158,16 @@ fun HomeScreen(
         filterPreferences.save(filterState)
     }
     var isFilterSheetOpen by remember { mutableStateOf(false) }
-    var viewMode by rememberSaveable { mutableStateOf(LibraryViewMode.GRID) }
-    var activeMenuVideo by remember { mutableStateOf<MediaFile?>(null) }
+    var viewMode by rememberSaveable { mutableStateOf(filterPreferences.loadViewMode()) }
+    LaunchedEffect(viewMode) {
+        filterPreferences.saveViewMode(viewMode)
+    }
+
+    var selectionState by rememberSaveable(stateSaver = LibrarySelectionStateSaver) {
+        mutableStateOf(LibrarySelectionState())
+    }
     var renameDialogVideoId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var deleteDialogVideoId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deleteDialogVideoIds by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -141,8 +190,17 @@ fun HomeScreen(
     val renameDialogVideo = renameDialogVideoId?.let { id ->
         uiState.videos.firstOrNull { it.id == id }
     }
-    val deleteDialogVideo = deleteDialogVideoId?.let { id ->
-        uiState.videos.firstOrNull { it.id == id }
+    val deleteDialogVideos = remember(deleteDialogVideoIds, uiState.videos) {
+        val idSet = deleteDialogVideoIds.toSet()
+        uiState.videos.filter { it.id in idSet }
+    }
+    val selectedVideos = remember(selectionState.selectedIds, displayedVideos) {
+        displayedVideos.filter { it.id in selectionState.selectedIds }
+    }
+
+    // Prune stale IDs if videos are deleted, filtered, or searched out.
+    LaunchedEffect(displayedVideos) {
+        selectionState = selectionState.retainOnly(displayedVideos.map { it.id }.toSet())
     }
 
     fun closeSearch() {
@@ -150,7 +208,10 @@ fun HomeScreen(
         searchQuery = ""
     }
 
-    BackHandler(enabled = isSearching) {
+    BackHandler(enabled = selectionState.isSelectionMode) {
+        selectionState = selectionState.clearSelection()
+    }
+    BackHandler(enabled = isSearching && !selectionState.isSelectionMode) {
         closeSearch()
     }
 
@@ -220,6 +281,10 @@ fun HomeScreen(
                         snackbarHostState.showSnackbar(event.message)
                     }
                 }
+
+                is MediaLibraryEvent.ClearSelection -> {
+                    selectionState = selectionState.clearSelection()
+                }
             }
         }
     }
@@ -247,100 +312,103 @@ fun HomeScreen(
             )
         },
         topBar = {
-            if (isSearching) {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = { closeSearch() }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Close search",
+            when {
+                selectionState.isSelectionMode -> {
+                    SelectionTopBar(
+                        selectedCount = selectionState.count,
+                        totalCount = displayedVideos.size,
+                        onCloseClick = { selectionState = selectionState.clearSelection() },
+                        onSelectAllClick = {
+                            selectionState = selectionState.selectAll(displayedVideos.map { it.id })
+                        },
+                        onDeselectAllClick = {
+                            selectionState = selectionState.clearSelection()
+                        },
+                        onShareClick = {
+                            shareVideos(
+                                context = context,
+                                videos = selectedVideos,
+                                onError = { viewModel.onExternalActionError(it) },
                             )
-                        }
-                    },
-                    title = {
-                        LibrarySearchField(
-                            query = searchQuery,
-                            onQueryChange = { searchQuery = it },
-                        )
-                    },
-                    actions = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                        },
+                    )
+                }
+
+                isSearching -> {
+                    TopAppBar(
+                        navigationIcon = {
+                            IconButton(onClick = { closeSearch() }) {
                                 Icon(
-                                    imageVector = Icons.Filled.Clear,
-                                    contentDescription = "Clear search",
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Close search",
                                 )
                             }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        actionIconContentColor = MaterialTheme.colorScheme.onBackground,
-                    ),
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = "Library",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    actions = {
-                        IconButton(onClick = { isSearching = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Search",
+                        },
+                        title = {
+                            LibrarySearchField(
+                                query = searchQuery,
+                                onQueryChange = { searchQuery = it },
                             )
-                        }
-                        IconButton(onClick = { isFilterSheetOpen = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.FilterList,
-                                contentDescription = "Filter and sort",
-                                tint = if (!filterState.isDefault) MaterialTheme.colorScheme.primary
-                                else LocalContentColor.current,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                viewMode = if (viewMode == LibraryViewMode.GRID) {
-                                    LibraryViewMode.LIST
-                                } else {
-                                    LibraryViewMode.GRID
+                        },
+                        actions = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Clear,
+                                        contentDescription = "Clear search",
+                                    )
                                 }
-                            },
-                        ) {
-                            Icon(
-                                imageVector = if (viewMode == LibraryViewMode.GRID) {
-                                    Icons.AutoMirrored.Filled.ViewList
-                                } else {
-                                    Icons.Filled.GridView
-                                },
-                                contentDescription = if (viewMode == LibraryViewMode.GRID) {
-                                    "Switch to list view"
-                                } else {
-                                    "Switch to grid view"
-                                },
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground,
+                            actionIconContentColor = MaterialTheme.colorScheme.onBackground,
+                        ),
+                    )
+                }
+
+                else -> {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = "Library",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                        }
-                        IconButton(onClick = onOpenFileClick) {
-                            Icon(
-                                imageVector = Icons.Filled.FileOpen,
-                                contentDescription = "Open video",
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
-                        actionIconContentColor = MaterialTheme.colorScheme.onBackground,
-                    ),
-                )
+                        },
+                        actions = {
+                            IconButton(onClick = { isSearching = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = "Search",
+                                )
+                            }
+                            IconButton(onClick = { isFilterSheetOpen = true }) {
+                                Icon(
+                                    imageVector = Icons.Filled.FilterList,
+                                    contentDescription = "Filter and sort",
+                                    tint = if (!filterState.isDefault) MaterialTheme.colorScheme.primary
+                                    else LocalContentColor.current,
+                                )
+                            }
+                            IconButton(onClick = onOpenFileClick) {
+                                Icon(
+                                    imageVector = Icons.Filled.FileOpen,
+                                    contentDescription = "Open video",
+                                )
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground,
+                            actionIconContentColor = MaterialTheme.colorScheme.onBackground,
+                        ),
+                    )
+                }
             }
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -407,40 +475,23 @@ fun HomeScreen(
                     }
 
                     else -> {
-                        val handleCopy: (MediaFile) -> Unit = { video ->
-                            activeMenuVideo = null
-                            if (viewModel.prepareCopy(video)) {
-                                try {
-                                    copyFolderLauncher.launch(null)
-                                } catch (e: Exception) {
-                                    viewModel.onExternalActionError("No folder picker available on this device")
-                                }
-                            }
-                        }
-                        val handleRename: (MediaFile) -> Unit = { video ->
-                            activeMenuVideo = null
-                            renameDialogVideoId = video.id
-                        }
-                        val handleDelete: (MediaFile) -> Unit = { video ->
-                            activeMenuVideo = null
-                            // On Android 11+ (API 30+), MediaStore.createDeleteRequest shows the system
-                            // confirmation dialog directly, so only show an in-app confirmation on API < 30.
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                viewModel.deleteVideo(video)
+                        val handleItemClick: (MediaFile) -> Unit = { video ->
+                            if (selectionState.isSelectionMode) {
+                                selectionState = selectionState.toggleSelection(video.id)
                             } else {
-                                deleteDialogVideoId = video.id
+                                onVideoClick(video)
                             }
+                        }
+                        val handleItemLongClick: (MediaFile) -> Unit = { video ->
+                            selectionState = selectionState.toggleSelection(video.id)
                         }
                         when (viewMode) {
                             LibraryViewMode.GRID -> VideoGrid(
                                 videos = displayedVideos,
-                                menuVideo = activeMenuVideo,
-                                onVideoClick = onVideoClick,
-                                onMenuOpen = { activeMenuVideo = it },
-                                onMenuDismiss = { activeMenuVideo = null },
-                                onCopy = handleCopy,
-                                onRename = handleRename,
-                                onDelete = handleDelete,
+                                selectedIds = selectionState.selectedIds,
+                                isSelectionMode = selectionState.isSelectionMode,
+                                onVideoClick = handleItemClick,
+                                onVideoLongClick = handleItemLongClick,
                                 contentPadding = PaddingValues(
                                     start = 16.dp,
                                     top = 12.dp,
@@ -451,13 +502,10 @@ fun HomeScreen(
 
                             LibraryViewMode.LIST -> VideoList(
                                 videos = displayedVideos,
-                                menuVideo = activeMenuVideo,
-                                onVideoClick = onVideoClick,
-                                onMenuOpen = { activeMenuVideo = it },
-                                onMenuDismiss = { activeMenuVideo = null },
-                                onCopy = handleCopy,
-                                onRename = handleRename,
-                                onDelete = handleDelete,
+                                selectedIds = selectionState.selectedIds,
+                                isSelectionMode = selectionState.isSelectionMode,
+                                onVideoClick = handleItemClick,
+                                onVideoLongClick = handleItemLongClick,
                                 contentPadding = PaddingValues(
                                     start = 8.dp,
                                     top = 6.dp,
@@ -477,12 +525,40 @@ fun HomeScreen(
                     )
                 }
 
-                FloatingPillNav(
-                    selectedTab = 0,
-                    onHomeClick = { /* Already on Home */ },
-                    onSettingsClick = onSettingsClick,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
+                if (selectionState.isSelectionMode) {
+                    SelectionActionBar(
+                        canRename = selectionState.count == 1,
+                        onCopyClick = {
+                            if (viewModel.prepareCopy(selectedVideos)) {
+                                try {
+                                    copyFolderLauncher.launch(null)
+                                } catch (e: Exception) {
+                                    viewModel.onExternalActionError("No folder picker available on this device")
+                                }
+                            }
+                        },
+                        onRenameClick = {
+                            renameDialogVideoId = selectedVideos.firstOrNull()?.id
+                        },
+                        onDeleteClick = {
+                            // On Android 11+ (API 30+), MediaStore.createDeleteRequest shows the system
+                            // confirmation dialog directly, so only show an in-app confirmation on API < 30.
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                viewModel.deleteVideos(selectedVideos)
+                            } else {
+                                deleteDialogVideoIds = selectedVideos.map { it.id }
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                } else {
+                    FloatingPillNav(
+                        selectedTab = 0,
+                        onHomeClick = { /* Already on Home */ },
+                        onSettingsClick = onSettingsClick,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
+                }
             }
         }
     }
@@ -493,18 +569,19 @@ fun HomeScreen(
             onDismiss = { renameDialogVideoId = null },
             onConfirm = { newFullName ->
                 renameDialogVideoId = null
+                selectionState = selectionState.clearSelection()
                 viewModel.renameVideo(renameDialogVideo, newFullName)
             },
         )
     }
 
-    if (deleteDialogVideo != null) {
+    if (deleteDialogVideos.isNotEmpty()) {
         DeleteConfirmDialog(
-            mediaFile = deleteDialogVideo,
-            onDismiss = { deleteDialogVideoId = null },
+            mediaFiles = deleteDialogVideos,
+            onDismiss = { deleteDialogVideoIds = emptyList() },
             onConfirm = {
-                deleteDialogVideoId = null
-                viewModel.deleteVideo(deleteDialogVideo)
+                deleteDialogVideoIds = emptyList()
+                viewModel.deleteVideos(deleteDialogVideos)
             },
         )
     }
@@ -512,7 +589,9 @@ fun HomeScreen(
     LibraryFilterSheet(
         visible = isFilterSheetOpen,
         filterState = filterState,
+        viewMode = viewMode,
         onFilterChange = { filterState = it },
+        onViewModeChange = { viewMode = it },
         onDismiss = { isFilterSheetOpen = false },
     )
 }
@@ -579,16 +658,20 @@ private fun RenameVideoDialog(
 
 @Composable
 private fun DeleteConfirmDialog(
-    mediaFile: MediaFile,
+    mediaFiles: List<MediaFile>,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val title = if (mediaFiles.size == 1) "Delete video?" else "Delete ${mediaFiles.size} videos?"
+    val message = if (mediaFiles.size == 1) {
+        "Delete \"${mediaFiles.first().displayName}\"? This will permanently remove the video from your device."
+    } else {
+        "Delete ${mediaFiles.size} selected videos? This will permanently remove them from your device."
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete video?") },
-        text = {
-            Text("Delete \"${mediaFile.displayName}\"? This will permanently remove the video from your device.")
-        },
+        title = { Text(title) },
+        text = { Text(message) },
         confirmButton = {
             TextButton(
                 onClick = onConfirm,
@@ -658,6 +741,205 @@ private fun LibraryStatusState(
             Button(onClick = onAction) {
                 Text(actionLabel)
             }
+        }
+    }
+}
+
+private fun shareVideos(
+    context: Context,
+    videos: List<MediaFile>,
+    onError: (String) -> Unit,
+) {
+    if (videos.isEmpty()) return
+
+    val sendIntent = if (videos.size == 1) {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "video/*"
+            putExtra(Intent.EXTRA_STREAM, videos.first().uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "video/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(videos.map { it.uri }))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    val title = if (videos.size == 1) "Share video" else "Share ${videos.size} videos"
+    val chooserIntent = Intent.createChooser(sendIntent, title).apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    try {
+        context.startActivity(chooserIntent)
+    } catch (e: Exception) {
+        onError("Unable to open share sheet")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionTopBar(
+    selectedCount: Int,
+    totalCount: Int,
+    onCloseClick: () -> Unit,
+    onSelectAllClick: () -> Unit,
+    onDeselectAllClick: () -> Unit,
+    onShareClick: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = onCloseClick) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Exit selection mode",
+                )
+            }
+        },
+        title = {
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { menuExpanded = true }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "$selectedCount / $totalCount Selected",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.ArrowDropDown,
+                        contentDescription = "Selection options",
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Select all") },
+                        enabled = selectedCount < totalCount,
+                        onClick = {
+                            menuExpanded = false
+                            onSelectAllClick()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Deselect all") },
+                        enabled = selectedCount > 0,
+                        onClick = {
+                            menuExpanded = false
+                            onDeselectAllClick()
+                        },
+                    )
+                }
+            }
+        },
+        actions = {
+            IconButton(onClick = onShareClick) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = "Share",
+                )
+            }
+            // Reserved for future selection actions (Play, Info, Lock).
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+            titleContentColor = MaterialTheme.colorScheme.onBackground,
+            actionIconContentColor = MaterialTheme.colorScheme.onBackground,
+        ),
+    )
+}
+
+@Composable
+private fun SelectionActionBar(
+    canRename: Boolean,
+    onCopyClick: () -> Unit,
+    onRenameClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .padding(bottom = 24.dp)
+            .navigationBarsPadding(),
+        shape = RoundedCornerShape(percent = 50),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            SelectionActionButton(
+                icon = Icons.Filled.ContentCopy,
+                label = "Copy",
+                enabled = true,
+                onClick = onCopyClick,
+            )
+            SelectionActionButton(
+                icon = Icons.Filled.Edit,
+                label = "Rename",
+                enabled = canRename,
+                onClick = onRenameClick,
+            )
+            SelectionActionButton(
+                icon = Icons.Filled.Delete,
+                label = "Delete",
+                enabled = true,
+                tint = MaterialTheme.colorScheme.error,
+                onClick = onDeleteClick,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionButton(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    val contentColor = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+    Surface(
+        shape = RoundedCornerShape(percent = 50),
+        color = Color.Transparent,
+        modifier = Modifier
+            .clip(RoundedCornerShape(percent = 50))
+            .clickable(enabled = enabled, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+            )
         }
     }
 }

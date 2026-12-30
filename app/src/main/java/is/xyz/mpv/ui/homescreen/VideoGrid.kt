@@ -15,13 +15,10 @@ import `is`.xyz.mpv.feature.library.MediaFile
 @Composable
 fun VideoGrid(
     videos: List<MediaFile>,
-    menuVideo: MediaFile?,
+    selectedIds: Set<Long>,
+    isSelectionMode: Boolean,
     onVideoClick: (MediaFile) -> Unit,
-    onMenuOpen: (MediaFile) -> Unit,
-    onMenuDismiss: () -> Unit,
-    onCopy: (MediaFile) -> Unit,
-    onRename: (MediaFile) -> Unit,
-    onDelete: (MediaFile) -> Unit,
+    onVideoLongClick: (MediaFile) -> Unit,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
 ) {
@@ -45,13 +42,10 @@ fun VideoGrid(
             ) { video ->
                 VideoItem(
                     mediaFile = video,
-                    isMenuOpen = menuVideo?.id == video.id,
+                    isSelected = video.id in selectedIds,
+                    isSelectionMode = isSelectionMode,
                     onClick = onVideoClick,
-                    onMenuOpen = onMenuOpen,
-                    onMenuDismiss = onMenuDismiss,
-                    onCopy = onCopy,
-                    onRename = onRename,
-                    onDelete = onDelete,
+                    onLongClick = onVideoLongClick,
                 )
             }
         }

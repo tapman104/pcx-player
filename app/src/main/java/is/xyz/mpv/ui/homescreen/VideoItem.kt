@@ -9,9 +9,11 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
 import android.util.Size
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,10 +29,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -212,26 +213,35 @@ private object VideoMetadataLoader {
 @Composable
 fun VideoItem(
     mediaFile: MediaFile,
-    isMenuOpen: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     onClick: (MediaFile) -> Unit,
-    onMenuOpen: (MediaFile) -> Unit,
-    onMenuDismiss: () -> Unit,
-    onCopy: (MediaFile) -> Unit,
-    onRename: (MediaFile) -> Unit,
-    onDelete: (MediaFile) -> Unit,
+    onLongClick: (MediaFile) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cardShape = RoundedCornerShape(12.dp)
+    val borderStroke = if (isSelected) {
+        BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+    } else {
+        null
+    }
+    val containerColor = if (isSelected) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .clip(cardShape)
             .combinedClickable(
                 onClick = { onClick(mediaFile) },
-                onLongClick = { onMenuOpen(mediaFile) },
+                onLongClick = { onLongClick(mediaFile) },
             ),
         shape = cardShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = containerColor,
+        border = borderStroke,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -242,38 +252,22 @@ fun VideoItem(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(2.dp),
-                ) {
-                    IconButton(
-                        onClick = { onMenuOpen(mediaFile) },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.60f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.MoreVert,
-                                contentDescription = "More actions for ${mediaFile.displayName}",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+                if (isSelected) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                    )
+                }
 
-                    VideoActionsMenu(
-                        mediaFile = mediaFile,
-                        expanded = isMenuOpen,
-                        onDismiss = onMenuDismiss,
-                        onCopy = onCopy,
-                        onRename = onRename,
-                        onDelete = onDelete,
+                if (isSelectionMode) {
+                    SelectionBadge(
+                        isSelected = isSelected,
+                        onThumbnail = true,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
                     )
                 }
             }
@@ -295,13 +289,10 @@ fun VideoItem(
 @Composable
 fun VideoListItem(
     mediaFile: MediaFile,
-    isMenuOpen: Boolean,
+    isSelected: Boolean,
+    isSelectionMode: Boolean,
     onClick: (MediaFile) -> Unit,
-    onMenuOpen: (MediaFile) -> Unit,
-    onMenuDismiss: () -> Unit,
-    onCopy: (MediaFile) -> Unit,
-    onRename: (MediaFile) -> Unit,
-    onDelete: (MediaFile) -> Unit,
+    onLongClick: (MediaFile) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -324,15 +315,27 @@ fun VideoListItem(
         }.joinToString(" • ")
     }
 
+    val rowShape = RoundedCornerShape(10.dp)
+    val rowModifier = modifier
+        .fillMaxWidth()
+        .clip(rowShape)
+        .then(
+            if (isSelected) {
+                Modifier
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, rowShape)
+            } else {
+                Modifier
+            }
+        )
+        .combinedClickable(
+            onClick = { onClick(mediaFile) },
+            onLongClick = { onLongClick(mediaFile) },
+        )
+        .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
+
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .combinedClickable(
-                onClick = { onClick(mediaFile) },
-                onLongClick = { onMenuOpen(mediaFile) },
-            )
-            .padding(start = 8.dp, end = 0.dp, top = 6.dp, bottom = 6.dp),
+        modifier = rowModifier,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         VideoThumbnail(
@@ -361,30 +364,48 @@ fun VideoListItem(
             }
         }
 
-        Spacer(modifier = Modifier.width(4.dp))
-
-        Box {
-            IconButton(
-                onClick = { onMenuOpen(mediaFile) },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = "More actions for ${mediaFile.displayName}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            VideoActionsMenu(
-                mediaFile = mediaFile,
-                expanded = isMenuOpen,
-                onDismiss = onMenuDismiss,
-                onCopy = onCopy,
-                onRename = onRename,
-                onDelete = onDelete,
+        if (isSelectionMode) {
+            Spacer(modifier = Modifier.width(12.dp))
+            SelectionBadge(
+                isSelected = isSelected,
+                onThumbnail = false,
             )
         }
+    }
+}
+
+@Composable
+private fun SelectionBadge(
+    isSelected: Boolean,
+    onThumbnail: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (isSelected) {
+        Box(
+            modifier = modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .border(1.5.dp, Color.White, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = "Selected",
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    } else {
+        val strokeColor = if (onThumbnail) Color.White else MaterialTheme.colorScheme.outline
+        val fillColor = if (onThumbnail) Color.Black.copy(alpha = 0.35f) else Color.Transparent
+        Box(
+            modifier = modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .background(fillColor)
+                .border(1.5.dp, strokeColor, CircleShape),
+        )
     }
 }
 
