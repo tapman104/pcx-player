@@ -1,4 +1,4 @@
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.player
 
 import android.os.SystemClock
 import android.util.Log
@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import `is`.xyz.mpv.ui.TimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

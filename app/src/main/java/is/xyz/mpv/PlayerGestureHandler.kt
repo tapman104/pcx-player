@@ -20,7 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import `is`.xyz.mpv.ui.SeekSource
+import `is`.xyz.mpv.ui.player.SeekSource
 import kotlin.math.abs
 import kotlin.math.roundToInt
 

@@ -1,4 +1,4 @@
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn

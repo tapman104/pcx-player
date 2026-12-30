@@ -1,4 +1,4 @@
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.homescreen
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable

@@ -18,8 +18,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import `is`.xyz.mpv.feature.settings.SettingsScreen
-import `is`.xyz.mpv.ui.HomeScreen
 import `is`.xyz.mpv.ui.PotatoTheme
+import `is`.xyz.mpv.ui.homescreen.HomeScreen
 
 /**
  * File picker / launcher only. Does not host the player UI — selecting or

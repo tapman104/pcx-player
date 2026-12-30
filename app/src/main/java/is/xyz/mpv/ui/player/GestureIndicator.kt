@@ -1,4 +1,4 @@
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.player
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import `is`.xyz.mpv.ui.TimeFormatter
 import kotlin.math.abs
 
 enum class SeekSource {

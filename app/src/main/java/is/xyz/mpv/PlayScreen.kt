@@ -55,16 +55,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import `is`.xyz.mpv.state.VideoDisplayMode
-import `is`.xyz.mpv.ui.AudioTrackSheet
-import `is`.xyz.mpv.ui.GestureIndicator
-import `is`.xyz.mpv.ui.GestureIndicatorOverlay
-import `is`.xyz.mpv.ui.MoreOptionsSheet
-import `is`.xyz.mpv.ui.PlayerBottomBar
-import `is`.xyz.mpv.ui.PlayerTopBar
-import `is`.xyz.mpv.ui.SeekSource
-import `is`.xyz.mpv.ui.SlideToUnlock
-import `is`.xyz.mpv.ui.SubtitleTrackSheet
-import `is`.xyz.mpv.ui.VideoSurface
+import `is`.xyz.mpv.ui.player.AudioTrackSheet
+import `is`.xyz.mpv.ui.player.GestureIndicator
+import `is`.xyz.mpv.ui.player.GestureIndicatorOverlay
+import `is`.xyz.mpv.ui.player.MoreOptionsSheet
+import `is`.xyz.mpv.ui.player.PlayerBottomBar
+import `is`.xyz.mpv.ui.player.PlayerTopBar
+import `is`.xyz.mpv.ui.player.SeekSource
+import `is`.xyz.mpv.ui.player.SlideToUnlock
+import `is`.xyz.mpv.ui.player.SubtitleTrackSheet
+import `is`.xyz.mpv.ui.player.VideoSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 

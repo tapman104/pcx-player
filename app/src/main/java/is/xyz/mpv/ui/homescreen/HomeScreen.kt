@@ -1,4 +1,4 @@
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.homescreen
 
 import android.Manifest
 import android.app.Activity

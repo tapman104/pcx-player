@@ -1,6 +1,6 @@
 @file:OptIn(ExperimentalFoundationApi::class)
 
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.homescreen
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import `is`.xyz.mpv.feature.library.MediaFile
+import `is`.xyz.mpv.ui.TimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext

@@ -1,4 +1,4 @@
-package `is`.xyz.mpv.ui
+package `is`.xyz.mpv.ui.player
 
 import `is`.xyz.mpv.Track
 import `is`.xyz.mpv.TrackType
