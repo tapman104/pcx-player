@@ -94,8 +94,7 @@ class DecoderModeTest {
     @Test
     fun testEngineSetDecoderModeAppliesRuntimeProperty() {
         val context = createTestContext()
-        val eventHandler = EngineEventHandler()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         engine.initialize(
             configDir = "/tmp/config",

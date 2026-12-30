@@ -86,6 +86,7 @@ class PlaybackStateTest {
         lang: String? = null,
         title: String? = null,
         selected: Boolean = false,
+        external: Boolean? = null,
     ): MPVNode.MapNode {
         val map = mutableMapOf<String, MPVNode>(
             "id" to MPVNode.IntNode(id),
@@ -94,6 +95,7 @@ class PlaybackStateTest {
         )
         if (lang != null) map["lang"] = MPVNode.StringNode(lang)
         if (title != null) map["title"] = MPVNode.StringNode(title)
+        if (external != null) map["external"] = MPVNode.BooleanNode(external)
         return MPVNode.MapNode(map)
     }
 
@@ -280,18 +282,12 @@ class PlaybackStateTest {
         val fakeDao = FakePlaybackStateDao()
         val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
         val testScope = TestScope(UnconfinedTestDispatcher())
-        var eventClockMs = 0L
         val viewModel = PlayerViewModel(
             appContext = context,
             coroutineScope = testScope,
             preferencesRepository = prefsRepo,
             playbackStateRepository = playbackRepo,
-        ).apply {
-            eventHandler.nowMsProvider = {
-                eventClockMs += 200L
-                eventClockMs
-            }
-        }
+        )
 
         try {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
@@ -366,7 +362,6 @@ class PlaybackStateTest {
         val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
         val testScope = CoroutineScope(Dispatchers.Unconfined)
         var fakeWallClockMs = 0L
-        var fakeEventClockMs = 1_000L
         val viewModel = PlayerViewModel(
             appContext = context,
             coroutineScope = testScope,
@@ -374,7 +369,6 @@ class PlaybackStateTest {
             playbackStateRepository = playbackRepo,
         ).apply {
             nowMsProvider = { fakeWallClockMs }
-            eventHandler.nowMsProvider = { fakeEventClockMs }
         }
 
         try {
@@ -385,16 +379,14 @@ class PlaybackStateTest {
             MPVLib.eventProperty("pause", false)
             waitUntil { viewModel.uiState.value.isPlaying == true }
 
-            // Initial UI progress emit at t=1000
-            fakeEventClockMs = 1_000L
+            // Initial UI progress emit
             MPVLib.eventProperty("time-pos", 10.0)
             assertEquals(10.0, viewModel.playbackProgress.value.positionSec, 0.001)
 
-            // Subsequent update inside 200ms UI throttle window updates currentPositionSec only
-            fakeEventClockMs = 1_050L
+            // Subsequent update inside UI throttle window updates currentPositionSec only
             MPVLib.eventProperty("time-pos", 10.18)
             assertEquals(10.0, viewModel.playbackProgress.value.positionSec, 0.001)
-            assertEquals(10.18, viewModel.eventHandler.currentPositionSec, 0.001)
+            assertEquals(10.18, viewModel.engine.currentPositionSec, 0.001)
 
             // Switching files flushes persistCurrentPositionIfReady using latest raw currentPositionSec (10.18, not 10.0)
             viewModel.loadFile(pathB)
@@ -403,16 +395,14 @@ class PlaybackStateTest {
 
             // Verify reset on loadFile did not leak pathA's progress into pathB
             assertEquals(0.0, viewModel.playbackProgress.value.positionSec, 0.001)
-            assertEquals(0.0, viewModel.eventHandler.currentPositionSec, 0.001)
+            assertEquals(0.0, viewModel.engine.currentPositionSec, 0.001)
 
             // Verify forward and backward ViewModel seeks suppress stale time-pos during seek and emit on PLAYBACK_RESTART
-            fakeEventClockMs = 1_100L
             MPVLib.eventProperty("time-pos", 5.0)
             assertEquals(5.0, viewModel.playbackProgress.value.positionSec, 0.001)
 
-            fakeEventClockMs = 1_120L
             viewModel.seekTo(50.0)
-            assertEquals(listOf("seek", "50", "absolute+keyframes"), MPVLib.executedCommands.last())
+            assertEquals(listOf("seek", "50", "absolute+exact"), MPVLib.executedCommands.last())
             MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
             MPVLib.eventProperty("time-pos", 5.2) // stale provisional position suppressed
             assertEquals(5.0, viewModel.playbackProgress.value.positionSec, 0.001)
@@ -420,7 +410,6 @@ class PlaybackStateTest {
             MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
             assertEquals(50.0, viewModel.playbackProgress.value.positionSec, 0.001)
 
-            fakeEventClockMs = 1_140L
             viewModel.seekBy(-15.0)
             assertEquals(listOf("seek", "-15", "relative"), MPVLib.executedCommands.last())
             MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
@@ -675,15 +664,12 @@ class PlaybackStateTest {
         val fakeDao = FakePlaybackStateDao()
         val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
         val testScope = TestScope(UnconfinedTestDispatcher())
-        var fakeEventClockMs = 0L
         val viewModel = PlayerViewModel(
             appContext = context,
             coroutineScope = testScope,
             preferencesRepository = prefsRepo,
             playbackStateRepository = playbackRepo,
-        ).apply {
-            eventHandler.nowMsProvider = { fakeEventClockMs }
-        }
+        )
 
         try {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
@@ -695,7 +681,6 @@ class PlaybackStateTest {
             waitUntil { viewModel.uiState.value.isPlaying == true }
 
             // First save at 45.0s after 30s interval
-            fakeEventClockMs = 200L
             MPVLib.eventProperty("time-pos", 45.0)
             testScope.advanceTimeBy(30_000L)
             testScope.runCurrent()
@@ -703,7 +688,6 @@ class PlaybackStateTest {
             assertEquals(45.0, fakeDao.getById(pathA)?.positionSec ?: 0.0, 0.001)
 
             // Subsequent periodic trigger after another 30s with unchanged position (distinct Flow emission via duration)
-            fakeEventClockMs = 400L
             MPVLib.eventProperty("duration", 120.0)
             withTimeout(2000) { viewModel.playbackProgress.first { it.durationSec == 120.0 } }
             testScope.advanceTimeBy(30_000L)
@@ -728,15 +712,12 @@ class PlaybackStateTest {
         val fakeDao = FakePlaybackStateDao()
         val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
         val testScope = TestScope(UnconfinedTestDispatcher())
-        var fakeEventClockMs = 0L
         val viewModel = PlayerViewModel(
             appContext = context,
             coroutineScope = testScope,
             preferencesRepository = prefsRepo,
             playbackStateRepository = playbackRepo,
-        ).apply {
-            eventHandler.nowMsProvider = { fakeEventClockMs }
-        }
+        )
 
         try {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
@@ -748,7 +729,6 @@ class PlaybackStateTest {
             waitUntil { viewModel.uiState.value.isPlaying == true && viewModel.playbackProgress.value.durationSec == 120.0 }
 
             // Mid-video (60.0s / 120.0s) saves real value unchanged.
-            fakeEventClockMs = 200L
             MPVLib.eventProperty("time-pos", 60.0)
             testScope.advanceTimeBy(30_000L)
             testScope.runCurrent()
@@ -756,7 +736,6 @@ class PlaybackStateTest {
             assertEquals(60.0, fakeDao.getById(path)?.positionSec ?: -1.0, 0.001)
 
             // Near end (119.5s / 120.0s, within 2.0s epsilon) saves 0.0.
-            fakeEventClockMs = 400L
             MPVLib.eventProperty("time-pos", 119.5)
             testScope.advanceTimeBy(30_000L)
             testScope.runCurrent()
@@ -1169,15 +1148,12 @@ class PlaybackStateTest {
         }
         val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
         val testScope = TestScope(UnconfinedTestDispatcher())
-        var fakeEventClockMs = 0L
         val viewModel = PlayerViewModel(
             appContext = context,
             coroutineScope = testScope,
             preferencesRepository = prefsRepo,
             playbackStateRepository = playbackRepo,
-        ).apply {
-            eventHandler.nowMsProvider = { fakeEventClockMs }
-        }
+        )
 
         try {
             withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
@@ -1192,13 +1168,74 @@ class PlaybackStateTest {
             // Simulate playback reporting a near-zero (< 1.0s) position after the restore seek already applied.
             MPVLib.eventProperty("pause", false)
             waitUntil { viewModel.uiState.value.isPlaying == true }
-            fakeEventClockMs = 200L
             MPVLib.eventProperty("time-pos", 0.5)
             testScope.advanceTimeBy(30_000L)
             testScope.runCurrent()
 
             assertEquals(0, fakeDao.upsertCount)
             assertEquals(90.0, fakeDao.getById(path)?.positionSec ?: -1.0, 0.001)
+        } finally {
+            testScope.cancel()
+            viewModel.engine.destroy()
+        }
+    }
+
+    @Test
+    fun testSelectSubtitleTrackPersistsEmbeddedAndOffButNotExternal() = runBlocking {
+        val context = createTestContext()
+        val fakeDao = FakePlaybackStateDao()
+        val path = "/storage/emulated/0/Movies/ext_sub_persist.mkv"
+        val prefsRepo = UserPreferencesRepository(context).apply {
+            setPreferredAudioLang(null)
+            setPreferredSubtitleLang("en")
+        }
+        val playbackRepo = PlaybackStateRepository(context, fakeDao, Dispatchers.Unconfined)
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(
+            appContext = context,
+            coroutineScope = testScope,
+            preferencesRepository = prefsRepo,
+            playbackStateRepository = playbackRepo,
+        )
+
+        try {
+            withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+            viewModel.loadFile(path)
+
+            val trackListNode = MPVNode.ArrayNode(
+                arrayOf(
+                    createTrackMap(id = 1, type = "sub", lang = "eng", title = "Embedded Eng", selected = false, external = false),
+                    createTrackMap(id = 2, type = "sub", title = "external.srt", selected = false, external = true),
+                )
+            )
+            MPVLib.eventProperty("track-list", trackListNode)
+
+            // 1. Selecting an embedded subtitle track persists its ID
+            viewModel.selectSubtitleTrack(1)
+            assertEquals("1", MPVLib.getPropertyString("sid"))
+            waitUntil { fakeDao.getById(path)?.subtitleTrackId == 1 }
+            val upsertsAfterEmbedded = fakeDao.upsertCount
+
+            // 2. Selecting an external subtitle track dispatches sid but does NOT persist its ID
+            viewModel.selectSubtitleTrack(2)
+            assertEquals("2", MPVLib.getPropertyString("sid"))
+            MPVLib.eventProperty("sid", "2")
+            delay(50)
+            assertEquals(upsertsAfterEmbedded, fakeDao.upsertCount)
+            assertEquals(1, fakeDao.getById(path)?.subtitleTrackId)
+
+            // 3. Manual-selection guard remains active after selecting the external track
+            // (preferred language "en" matching embedded track 1 must not override track 2)
+            viewModel.commitSubtitleLang("en")
+            delay(50)
+            assertEquals("2", MPVLib.getPropertyString("sid"))
+            assertEquals(upsertsAfterEmbedded, fakeDao.upsertCount)
+
+            // 4. Turning subtitles Off (null) persists null
+            viewModel.selectSubtitleTrack(null)
+            assertEquals("no", MPVLib.getPropertyString("sid"))
+            waitUntil { fakeDao.upsertCount == upsertsAfterEmbedded + 1 }
+            assertNull(fakeDao.getById(path)?.subtitleTrackId)
         } finally {
             testScope.cancel()
             viewModel.engine.destroy()

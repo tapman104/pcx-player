@@ -186,11 +186,11 @@ class RestorationShutterTest {
 
             viewModel.loadFile(pathA)
             withTimeout(2000) { startedA.await() }
-            val genA = viewModel.eventHandler.lifecycleState.value.loadGeneration
+            val genA = viewModel.engine.lifecycleState.value.loadGeneration
 
             viewModel.loadFile(pathB)
             withTimeout(2000) { startedB.await() }
-            assertTrue(viewModel.eventHandler.lifecycleState.value.loadGeneration > genA)
+            assertTrue(viewModel.engine.lifecycleState.value.loadGeneration > genA)
             assertTrue(viewModel.isShutterVisible.value)
 
             gateA.complete(Unit)

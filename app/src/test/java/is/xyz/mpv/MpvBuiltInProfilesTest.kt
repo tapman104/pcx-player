@@ -118,8 +118,7 @@ class MpvBuiltInProfilesTest {
     @Test
     fun testProfileOptionsReachConfiguratorAndAreAppliedBeforeMpvLibInit() {
         val context = createTestContext()
-        val eventHandler = EngineEventHandler()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         val profile = MpvBuiltInProfiles.HIGH_QUALITY
         engine.initialize(
@@ -154,8 +153,7 @@ class MpvBuiltInProfilesTest {
     @Test
     fun testFastProfileOptionsReachMpv() {
         val context = createTestContext()
-        val eventHandler = EngineEventHandler()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         val profile = MpvBuiltInProfiles.FAST
         engine.initialize(
@@ -181,8 +179,7 @@ class MpvBuiltInProfilesTest {
     @Test
     fun testBalancedOptionsReachesMpv() {
         val context = createTestContext()
-        val eventHandler = EngineEventHandler()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         val profile = MpvBuiltInProfiles.BALANCED
         engine.initialize(
@@ -260,8 +257,7 @@ class MpvBuiltInProfilesTest {
     @Test
     fun testEngineLifecycleAndPlaybackFunctionalityPreserved() {
         val context = createTestContext()
-        val eventHandler = EngineEventHandler()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         val profile = MpvBuiltInProfiles.BALANCED
         engine.initialize(

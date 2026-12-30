@@ -1,7 +1,5 @@
 package `is`.xyz.mpv
 
-import android.content.Context
-import android.content.ContextWrapper
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -159,38 +157,6 @@ class EngineEventHandlerTest {
     }
 
     @Test
-    fun testPlayFileResetsTrackState() {
-        val eventHandler = EngineEventHandler()
-        val context = object : ContextWrapper(null) {
-            override fun getApplicationContext(): Context = this
-        }
-        val engine = MpvEngine(context, eventHandler)
-
-        // Set non-default track and pause state
-        eventHandler.eventProperty("aid", "2")
-        eventHandler.eventProperty("sid", "5")
-        eventHandler.eventProperty("media-title", "Old File Movie")
-        eventHandler.eventProperty("pause", true)
-
-        val beforeState = eventHandler.trackState.value
-        assertEquals(2, beforeState.selectedAudioId)
-        assertEquals(5, beforeState.selectedSubtitleId)
-        assertEquals("Old File Movie", beforeState.mediaTitle)
-        assertEquals(true, beforeState.isPaused)
-
-        // Calling playFile on engine must reset eventHandler trackState to defaults
-        engine.playFile("/path/to/new_video.mp4")
-
-        val afterState = eventHandler.trackState.value
-        assertTrue(afterState.audioTracks.isEmpty())
-        assertTrue(afterState.subtitleTracks.isEmpty())
-        assertNull(afterState.selectedAudioId)
-        assertNull(afterState.selectedSubtitleId)
-        assertNull(afterState.mediaTitle)
-        assertNull(afterState.isPaused)
-    }
-
-    @Test
     fun testEmptyAndBlankTracks() {
         val emptyNode = MPVNode.ArrayNode(emptyArray())
         val tracks = EngineEventHandler.parseTrackList(emptyNode)
@@ -256,10 +222,6 @@ class EngineEventHandlerTest {
     @Test
     fun testClearGeometryClearProgressAndReset() {
         val handler = EngineEventHandler()
-        val context = object : ContextWrapper(null) {
-            override fun getApplicationContext(): Context = this
-        }
-        val engine = MpvEngine(context, handler)
 
         // Set non-default geometry and progress
         handler.onPropertyLong("width", 1280L)
@@ -278,12 +240,12 @@ class EngineEventHandlerTest {
         handler.clearProgress()
         assertEquals(PlaybackProgress(0.0, 0.0), handler.progress.value)
 
-        // 3. Set state again and test engine.playFile() calls reset() which clears all
+        // 3. Set state again and test reset() clears all
         handler.onPropertyLong("width", 1920L)
         handler.onPropertyDouble("time-pos", 75.0)
         handler.eventProperty("aid", "1")
 
-        engine.playFile("/path/to/video.mp4")
+        handler.reset()
 
         assertEquals(VideoGeometry(), handler.geometry.value)
         assertEquals(PlaybackProgress(0.0, 0.0), handler.progress.value)
@@ -1047,5 +1009,171 @@ class EngineEventHandlerTest {
         handler.onPropertyDouble("time-pos", 92.0)
         assertEquals(4, emissions.size)
         assertEquals(PlaybackProgress(92.0, 300.0), emissions.last())
+    }
+
+    @Test
+    fun parseTrackList_parsesExternalFlag() {
+        val trackListNode = MPVNode.ArrayNode(
+            arrayOf(
+                MPVNode.MapNode(
+                    mapOf(
+                        "id" to MPVNode.IntNode(1L),
+                        "type" to MPVNode.StringNode("sub"),
+                        "lang" to MPVNode.StringNode("eng"),
+                        "title" to MPVNode.StringNode("Embedded"),
+                        "selected" to MPVNode.BooleanNode(false),
+                    )
+                ),
+                MPVNode.MapNode(
+                    mapOf(
+                        "id" to MPVNode.IntNode(2L),
+                        "type" to MPVNode.StringNode("sub"),
+                        "title" to MPVNode.StringNode("External Bool"),
+                        "selected" to MPVNode.BooleanNode(true),
+                        "external" to MPVNode.BooleanNode(true),
+                    )
+                ),
+                MPVNode.MapNode(
+                    mapOf(
+                        "id" to MPVNode.IntNode(3L),
+                        "type" to MPVNode.StringNode("sub"),
+                        "title" to MPVNode.StringNode("External Yes"),
+                        "selected" to MPVNode.BooleanNode(false),
+                        "external" to MPVNode.StringNode("yes"),
+                    )
+                ),
+                MPVNode.MapNode(
+                    mapOf(
+                        "id" to MPVNode.IntNode(4L),
+                        "type" to MPVNode.StringNode("sub"),
+                        "title" to MPVNode.StringNode("Embedded False"),
+                        "selected" to MPVNode.BooleanNode(false),
+                        "external" to MPVNode.BooleanNode(false),
+                    )
+                ),
+            )
+        )
+
+        val tracks = EngineEventHandler.parseTrackList(trackListNode)
+        assertEquals(4, tracks.size)
+        assertFalse(tracks[0].isExternal)
+        assertTrue(tracks[1].isExternal)
+        assertTrue(tracks[2].isExternal)
+        assertFalse(tracks[3].isExternal)
+    }
+
+    @Test
+    fun testSetHighFrequencyUpdatesThrottleWindowsAndFlush() {
+        var fakeNowMs = 0L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeNowMs }
+        }
+
+        // Default state: idle (2000ms throttle)
+        handler.onPropertyDouble("time-pos", 1.0)
+        fakeNowMs = 300L
+        handler.onPropertyDouble("time-pos", 1.3)
+        assertEquals(1.0, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Transition to high-frequency flushes stale 1.3 and uses 200ms throttle
+        handler.setHighFrequencyUpdates(true)
+        assertEquals(1.3, handler.playbackProgress.value.positionSec, 0.001)
+        fakeNowMs = 500L
+        handler.onPropertyDouble("time-pos", 1.5)
+        assertEquals(1.5, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Staying in high-frequency keeps 200ms throttle
+        fakeNowMs = 700L
+        handler.onPropertyDouble("time-pos", 1.7)
+        assertEquals(1.7, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Transition back to idle (2000ms throttle)
+        handler.setHighFrequencyUpdates(false)
+        fakeNowMs = 1_200L
+        handler.onPropertyDouble("time-pos", 2.2)
+        assertEquals(1.7, handler.playbackProgress.value.positionSec, 0.001)
+        fakeNowMs = 2_700L
+        handler.onPropertyDouble("time-pos", 3.7)
+        assertEquals(3.7, handler.playbackProgress.value.positionSec, 0.001)
+
+        fakeNowMs = 3_200L
+        handler.onPropertyDouble("time-pos", 4.2)
+        assertEquals(3.7, handler.playbackProgress.value.positionSec, 0.001)
+    }
+
+    @Test
+    fun testSeekSuppressionAndResetAvoidProgressLeakWithControlledClock() {
+        var fakeClockMs = 1_000L
+        val handler = EngineEventHandler().apply {
+            nowMsProvider = { fakeClockMs }
+        }
+
+        val emissions = mutableListOf<PlaybackProgress>()
+        handler.onPlaybackProgressChanged = { pos, dur ->
+            emissions.add(PlaybackProgress(pos, dur))
+        }
+
+        handler.reset()
+        val resetEmissionsAfterFirstPlay = emissions.size
+        handler.eventProperty("duration", 120.0)
+        handler.eventProperty("time-pos", 10.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+
+        // Forward seek inside 200ms throttle window suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
+        fakeClockMs = 1_020L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        fakeClockMs = 1_025L
+        handler.eventProperty("time-pos", 10.5)
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+        fakeClockMs = 1_030L
+        handler.eventProperty("time-pos", 25.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+        fakeClockMs = 1_035L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+        assertEquals(25.0, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Backward seek inside 200ms throttle window suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
+        fakeClockMs = 1_050L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        fakeClockMs = 1_055L
+        handler.eventProperty("time-pos", 25.2)
+        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+        fakeClockMs = 1_060L
+        handler.eventProperty("time-pos", 15.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+        fakeClockMs = 1_065L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+        assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
+        assertEquals(15.0, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Absolute seek inside 200ms throttle window suppresses time-pos during seek and emits on PLAYBACK_RESTART
+        fakeClockMs = 1_080L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+        fakeClockMs = 1_090L
+        handler.eventProperty("time-pos", 80.0)
+        assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
+        fakeClockMs = 1_095L
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+        assertEquals(resetEmissionsAfterFirstPlay + 5, emissions.size)
+        assertEquals(80.0, handler.playbackProgress.value.positionSec, 0.001)
+
+        // Switching files via reset() clears progress and does not leak previous position/duration
+        fakeClockMs = 1_100L
+        handler.reset()
+        assertEquals(PlaybackProgress(0.0, 0.0), handler.playbackProgress.value)
+        assertEquals(0.0, handler.currentPositionSec, 0.001)
+        assertEquals(0.0, handler.currentDurationSec, 0.001)
+
+        // Stale END_FILE after reset does not re-emit old progress
+        val countBeforeEnd = emissions.size
+        handler.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+        assertEquals(countBeforeEnd, emissions.size)
+
+        // First progress update after reset emits immediately inside 200ms of previous seek
+        fakeClockMs = 1_110L
+        handler.eventProperty("time-pos", 0.5)
+        assertEquals(PlaybackProgress(0.5, 0.0), handler.playbackProgress.value)
+        assertEquals(countBeforeEnd + 1, emissions.size)
     }
 }

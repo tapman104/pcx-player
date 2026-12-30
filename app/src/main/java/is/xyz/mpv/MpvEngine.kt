@@ -50,8 +50,21 @@ sealed interface SurfaceAttachmentState {
  */
 open class MpvEngine(
     private val appContext: Context,
-    private val eventHandler: EngineEventHandler,
 ) : MPVLib.EventObserver {
+
+    private val eventHandler = EngineEventHandler()
+
+    val trackState: StateFlow<TrackState> get() = eventHandler.trackState
+    val videoGeometry: StateFlow<VideoGeometry> get() = eventHandler.videoGeometry
+    val playbackProgress: StateFlow<PlaybackProgress> get() = eventHandler.playbackProgress
+    val lifecycleState: StateFlow<PlaybackLifecycleState> get() = eventHandler.lifecycleState
+
+    val currentPositionSec: Double get() = eventHandler.currentPositionSec
+    val currentDurationSec: Double get() = eventHandler.currentDurationSec
+
+    fun setHighFrequencyUpdates(enabled: Boolean) = eventHandler.setHighFrequencyUpdates(enabled)
+    fun syncPauseState(isPaused: Boolean) = eventHandler.syncPauseState(isPaused)
+    fun resetEventState() = eventHandler.reset()
 
     private val _status = MutableStateFlow<EngineStatus>(EngineStatus.NotStarted)
     val status: StateFlow<EngineStatus> = _status.asStateFlow()
@@ -107,7 +120,6 @@ open class MpvEngine(
 
         try {
             MPVLib.addObserver(this)
-            MPVLib.addObserver(eventHandler)
 
             MPVLib.create(appContext.applicationContext)
             nativeCreated = true
@@ -142,7 +154,6 @@ open class MpvEngine(
             initException = e
             Log.e(TAG, "libmpv initialization failed: ${e.message}", e)
             MPVLib.removeObserver(this)
-            MPVLib.removeObserver(eventHandler)
             _status.value = if (nativeCreated) {
                 EngineStatus.Destroying
             } else {
@@ -289,7 +300,6 @@ open class MpvEngine(
     ) {
         Log.d(TAG, "performDestruction: destroying MPVLib")
         MPVLib.removeObserver(this)
-        MPVLib.removeObserver(eventHandler)
 
         try {
             MPVLib.destroy()
@@ -316,14 +326,32 @@ open class MpvEngine(
         MPVLib.observeProperty("media-title", MPVLib.MpvFormat.MPV_FORMAT_STRING)
     }
 
+    override fun eventProperty(property: String, value: MPVNode) {
+        eventHandler.eventProperty(property, value)
+    }
+
     override fun eventProperty(property: String, value: Boolean) {
+        eventHandler.eventProperty(property, value)
         // NOTE: If playlist/auto-advance is added later, guard this against non-terminal items.
         if (property == "eof-reached" && value) {
             _playbackEnded.tryEmit(Unit)
         }
     }
 
+    override fun eventProperty(property: String, value: String) {
+        eventHandler.eventProperty(property, value)
+    }
+
+    override fun eventProperty(property: String, value: Long) {
+        eventHandler.eventProperty(property, value)
+    }
+
+    override fun eventProperty(property: String, value: Double) {
+        eventHandler.eventProperty(property, value)
+    }
+
     override fun event(eventId: Int) {
+        eventHandler.event(eventId)
         if (eventId == MPVLib.MpvEvent.MPV_EVENT_END_FILE) {
             if (MPVLib.getPropertyBoolean("eof-reached") == true) {
                 _playbackEnded.tryEmit(Unit)
@@ -472,6 +500,34 @@ open class MpvEngine(
     fun selectSubtitleTrack(trackId: Int?) {
         if (!isReady) return
         MPVLib.setPropertyString("sid", if (trackId == null || trackId <= 0) "no" else trackId.toString())
+    }
+
+    /**
+     * Load an external subtitle file from a local path and select it immediately.
+     * Guarded by [isReady]. Returns true if the command was dispatched to libmpv.
+     */
+    fun addSubtitleTrack(filePath: String, title: String? = null): Boolean {
+        if (!isReady) {
+            Log.w(TAG, "addSubtitleTrack called when engine is not ready; ignoring")
+            return false
+        }
+        val normalizedPath = filePath.trim()
+        if (normalizedPath.isEmpty()) {
+            Log.w(TAG, "addSubtitleTrack called with empty path; ignoring")
+            return false
+        }
+        return try {
+            val cmd = if (!title.isNullOrBlank()) {
+                arrayOf("sub-add", normalizedPath, "select", title.trim())
+            } else {
+                arrayOf("sub-add", normalizedPath, "select")
+            }
+            MPVLib.command(cmd)
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to add external subtitle track", e)
+            false
+        }
     }
 
     fun setSubFontSize(size: Int) {

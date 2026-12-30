@@ -35,7 +35,7 @@ class MpvOptionsConfiguratorTest {
     fun releaseConfigOverridesNativeMsgLevelToWarnBeforeInit() {
         val context = createTestContext()
         val configurator = MpvOptionsConfigurator(context, isDebugBuild = false)
-        val engine = object : MpvEngine(context, EngineEventHandler()) {
+        val engine = object : MpvEngine(context) {
             override fun initOptions(options: MpvOptions) {
                 configurator.configure(options)
             }

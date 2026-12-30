@@ -19,6 +19,7 @@ object MPVLib {
     var simulateDestroyFailure: Boolean = false
     var simulateDetachSurfaceFailure: Boolean = false
     var simulateAttachSurfaceFailure: Boolean = false
+    var simulateCommandFailure: Boolean = false
     var destroyCallCount: Int = 0
     var createCallCount: Int = 0
     var detachSurfaceCallCount: Int = 0
@@ -98,6 +99,9 @@ object MPVLib {
     val executedCommands = mutableListOf<List<String>>()
 
     fun command(cmd: Array<out String>) {
+        if (simulateCommandFailure) {
+            throw RuntimeException("Simulated MPVLib.command failure")
+        }
         synchronized(executedCommands) {
             executedCommands.add(cmd.toList())
         }
@@ -202,6 +206,7 @@ object MPVLib {
         simulateDestroyFailure = false
         simulateDetachSurfaceFailure = false
         simulateAttachSurfaceFailure = false
+        simulateCommandFailure = false
         destroyCallCount = 0
         createCallCount = 0
         detachSurfaceCallCount = 0

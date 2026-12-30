@@ -46,6 +46,7 @@ data class Track(
     val lang: String? = null,
     val title: String? = null,
     val isSelected: Boolean = false,
+    val isExternal: Boolean = false,
 )
 
 data class TrackState(
@@ -69,7 +70,7 @@ data class TrackState(
  * filename takes priority over mpv's reported media-title property") is preserved and enforced in
  * PlayerViewModel when combining UI-provided file names with this state.
  */
-class EngineEventHandler : MPVLib.EventObserver {
+class EngineEventHandler {
 
     private val _trackState = MutableStateFlow(TrackState())
     val trackState: StateFlow<TrackState> = _trackState.asStateFlow()
@@ -107,20 +108,20 @@ class EngineEventHandler : MPVLib.EventObserver {
 
     internal var nowMsProvider: () -> Long = { SystemClock.elapsedRealtime() }
 
-    override fun eventProperty(property: String, value: MPVNode) {
+    fun eventProperty(property: String, value: MPVNode) {
         if (property == "track-list") {
             handleTrackListNode(value)
         }
     }
 
-    override fun eventProperty(property: String, value: Boolean) {
+    fun eventProperty(property: String, value: Boolean) {
         if (property == "pause") {
             Log.d(TAG, "Playback pause state updated from mpv: isPaused=$value")
             _trackState.update { it.copy(isPaused = value) }
         }
     }
 
-    override fun eventProperty(property: String, value: String) {
+    fun eventProperty(property: String, value: String) {
         when (property) {
             "aid" -> handleAid(value)
             "sid" -> handleSid(value)
@@ -130,7 +131,7 @@ class EngineEventHandler : MPVLib.EventObserver {
         }
     }
 
-    override fun eventProperty(property: String, value: Long) {
+    fun eventProperty(property: String, value: Long) {
         if (onPropertyLong(property, value)) return
         when (property) {
             "aid" -> handleAid(value.toString())
@@ -138,11 +139,11 @@ class EngineEventHandler : MPVLib.EventObserver {
         }
     }
 
-    override fun eventProperty(property: String, value: Double) {
+    fun eventProperty(property: String, value: Double) {
         onPropertyDouble(property, value)
     }
 
-    override fun event(eventId: Int) {
+    fun event(eventId: Int) {
         when (eventId) {
             MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> onFileLoaded()
             MPVLib.MpvEvent.MPV_EVENT_SEEK -> onSeekStarted()
@@ -422,6 +423,8 @@ class EngineEventHandler : MPVLib.EventObserver {
                 val isSelected = item.get("selected")?.asBoolean()
                     ?: (item.get("selected")?.asString() == "yes")
                     ?: false
+                val isExternal = item.get("external")?.asBoolean()
+                    ?: (item.get("external")?.asString() == "yes")
 
                 Track(
                     id = id,
@@ -429,6 +432,7 @@ class EngineEventHandler : MPVLib.EventObserver {
                     lang = lang,
                     title = title,
                     isSelected = isSelected,
+                    isExternal = isExternal,
                 )
             }
         }

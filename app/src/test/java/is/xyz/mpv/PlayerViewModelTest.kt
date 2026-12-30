@@ -498,7 +498,7 @@ class PlayerViewModelTest {
     }
 
     @Test
-    fun testManualSeekToUsesKeyframeAndSeekByRemainsRelative() = runBlocking {
+    fun testManualSeekToUsesExactAndSeekByRemainsRelative() = runBlocking {
         val context = createTestContext()
         val testScope = CoroutineScope(Dispatchers.Unconfined)
         val viewModel = PlayerViewModel(context, coroutineScope = testScope)
@@ -506,7 +506,7 @@ class PlayerViewModelTest {
         MPVLib.executedCommands.clear()
 
         viewModel.seekTo(32.54)
-        assertEquals(listOf("seek", "32.54", "absolute+keyframes"), MPVLib.executedCommands.last())
+        assertEquals(listOf("seek", "32.54", "absolute+exact"), MPVLib.executedCommands.last())
 
         viewModel.seekBy(10.0)
         assertEquals(listOf("seek", "10", "relative"), MPVLib.executedCommands.last())
@@ -619,42 +619,234 @@ class PlayerViewModelTest {
         val viewModel = PlayerViewModel(context, coroutineScope = testScope)
         withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
 
-        var fakeNowMs = 0L
-        viewModel.eventHandler.nowMsProvider = { fakeNowMs }
-
-        // Default state: idle (2000ms throttle)
-        viewModel.eventHandler.onPropertyDouble("time-pos", 1.0)
-        fakeNowMs = 300L
-        viewModel.eventHandler.onPropertyDouble("time-pos", 1.3)
+        // Default state: idle (throttled), initial update publishes immediately
+        MPVLib.eventProperty("time-pos", 1.0)
+        MPVLib.eventProperty("time-pos", 1.3)
         assertEquals(1.0, viewModel.playbackProgress.value.positionSec, 0.001)
+        assertEquals(1.3, viewModel.engine.currentPositionSec, 0.001)
 
-        // Controls visible -> high-frequency (flushes stale 1.3 and uses 200ms throttle)
+        // Controls visible -> enables high-frequency mode and flushes stale 1.3
         viewModel.setProgressUiState(controlsVisible = true, isSeekBarDragging = false, isPipMode = false)
         assertEquals(1.3, viewModel.playbackProgress.value.positionSec, 0.001)
-        fakeNowMs = 500L
-        viewModel.eventHandler.onPropertyDouble("time-pos", 1.5)
+
+        // Return to idle, buffer a newer position, then drag alone -> flushes stale 1.5
+        viewModel.setProgressUiState(controlsVisible = false, isSeekBarDragging = false, isPipMode = false)
+        MPVLib.eventProperty("time-pos", 1.5)
+        assertEquals(1.3, viewModel.playbackProgress.value.positionSec, 0.001)
+        viewModel.setProgressUiState(controlsVisible = false, isSeekBarDragging = true, isPipMode = false)
         assertEquals(1.5, viewModel.playbackProgress.value.positionSec, 0.001)
 
-        // Dragging alone (controls hidden) -> high-frequency
-        viewModel.setProgressUiState(controlsVisible = false, isSeekBarDragging = true, isPipMode = false)
-        fakeNowMs = 700L
-        viewModel.eventHandler.onPropertyDouble("time-pos", 1.7)
-        assertEquals(1.7, viewModel.playbackProgress.value.positionSec, 0.001)
-
-        // PiP overrides both controlsVisible and isSeekBarDragging -> idle (2000ms throttle)
-        viewModel.setProgressUiState(controlsVisible = true, isSeekBarDragging = true, isPipMode = true)
-        fakeNowMs = 1_200L
-        viewModel.eventHandler.onPropertyDouble("time-pos", 2.2)
-        assertEquals(1.7, viewModel.playbackProgress.value.positionSec, 0.001)
-        fakeNowMs = 2_700L
-        viewModel.eventHandler.onPropertyDouble("time-pos", 3.7)
-        assertEquals(3.7, viewModel.playbackProgress.value.positionSec, 0.001)
-
-        // Controls hidden and not dragging -> idle
+        // Return to idle, buffer a newer position, then PiP overrides both flags -> stays idle (no flush)
         viewModel.setProgressUiState(controlsVisible = false, isSeekBarDragging = false, isPipMode = false)
-        fakeNowMs = 3_200L
-        viewModel.eventHandler.onPropertyDouble("time-pos", 4.2)
-        assertEquals(3.7, viewModel.playbackProgress.value.positionSec, 0.001)
+        MPVLib.eventProperty("time-pos", 1.7)
+        assertEquals(1.5, viewModel.playbackProgress.value.positionSec, 0.001)
+        viewModel.setProgressUiState(controlsVisible = true, isSeekBarDragging = true, isPipMode = true)
+        assertEquals(1.5, viewModel.playbackProgress.value.positionSec, 0.001)
+
+        viewModel.engine.destroy()
+    }
+
+    @Test
+    fun testSubtitleExtensionValidationAndCacheFileName() {
+        assertEquals("srt", extractSubtitleExtension("movie.en.srt"))
+        assertEquals("ass", extractSubtitleExtension("folder/anime.ASS"))
+        assertEquals("ssa", extractSubtitleExtension("dir\\legacy.Ssa"))
+        assertEquals("vtt", extractSubtitleExtension("captions.vtt"))
+        assertEquals("txt", extractSubtitleExtension("notes.txt"))
+        assertNull(extractSubtitleExtension("subtitle"))
+        assertNull(extractSubtitleExtension("subtitle."))
+
+        assertTrue(isSupportedSubtitleExtension("srt"))
+        assertTrue(isSupportedSubtitleExtension("ASS"))
+        assertTrue(isSupportedSubtitleExtension("ssa"))
+        assertTrue(isSupportedSubtitleExtension("vtt"))
+        assertFalse(isSupportedSubtitleExtension("txt"))
+        assertFalse(isSupportedSubtitleExtension("mp4"))
+        assertFalse(isSupportedSubtitleExtension(null))
+
+        val name1 = buildSubtitleCacheFileName("SRT")
+        val name2 = buildSubtitleCacheFileName("srt")
+        assertTrue(name1.endsWith(".srt"))
+        assertTrue(name2.endsWith(".srt"))
+        assertFalse("Generated cache filenames must be unique", name1 == name2)
+    }
+
+    @Test
+    fun testIsSubtitleFileUsable() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "test_sub_usable_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val missing = File(dir, "missing.srt")
+            assertFalse(isSubtitleFileUsable(missing))
+
+            val empty = File(dir, "empty.srt").apply { writeBytes(ByteArray(0)) }
+            assertFalse(isSubtitleFileUsable(empty))
+
+            val whitespaceOnly = File(dir, "ws.srt").apply { writeText("   \r\n\t  ") }
+            assertFalse(isSubtitleFileUsable(whitespaceOnly))
+
+            val bomOnly = File(dir, "bom.srt").apply { writeBytes(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())) }
+            assertFalse(isSubtitleFileUsable(bomOnly))
+
+            val validSrt = File(dir, "valid.srt").apply {
+                writeText("1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+            }
+            assertTrue(isSubtitleFileUsable(validSrt))
+
+            val validUtf8Bom = File(dir, "utf8bom.srt").apply {
+                writeBytes(
+                    byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+                        "1\n00:00:01,000 --> 00:00:02,000\nHi\n".toByteArray(Charsets.UTF_8)
+                )
+            }
+            assertTrue(isSubtitleFileUsable(validUtf8Bom))
+
+            val validUtf16Le = File(dir, "utf16le.srt").apply {
+                writeBytes(
+                    byteArrayOf(0xFF.toByte(), 0xFE.toByte()) +
+                        "1\n00:00:01,000 --> 00:00:02,000\nHi\n".toByteArray(Charsets.UTF_16LE)
+                )
+            }
+            assertTrue(isSubtitleFileUsable(validUtf16Le))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testCopySubtitleStreamToCache() {
+        val cacheRoot = File(System.getProperty("java.io.tmpdir"), "test_sub_cache_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val sampleContent = "1\n00:00:01,000 --> 00:00:02,000\nHello world\n"
+
+            // Valid copy
+            val res1 = copySubtitleStreamToCache(
+                inputStream = sampleContent.byteInputStream(Charsets.UTF_8),
+                cacheRootDir = cacheRoot,
+                displayName = "english.srt",
+            )
+            assertTrue(res1 is SubtitleCopyResult.Success)
+            val success1 = res1 as SubtitleCopyResult.Success
+            assertEquals("english.srt", success1.displayName)
+            assertTrue(success1.file.exists())
+            assertTrue(success1.file.name.endsWith(".srt"))
+            assertEquals("external_subtitles", success1.file.parentFile?.name)
+            assertEquals(sampleContent, success1.file.readText(Charsets.UTF_8))
+
+            // Second copy with identical display name creates a distinct file without collision
+            val res2 = copySubtitleStreamToCache(
+                inputStream = sampleContent.byteInputStream(Charsets.UTF_8),
+                cacheRootDir = cacheRoot,
+                displayName = "english.srt",
+            )
+            assertTrue(res2 is SubtitleCopyResult.Success)
+            val success2 = res2 as SubtitleCopyResult.Success
+            assertFalse(success1.file.absolutePath == success2.file.absolutePath)
+            assertTrue(success1.file.exists())
+            assertTrue(success2.file.exists())
+
+            // Unsupported extension rejected without writing file
+            val countBeforeUnsupported = success1.file.parentFile?.listFiles()?.size ?: 0
+            val unsupported = copySubtitleStreamToCache(
+                inputStream = sampleContent.byteInputStream(Charsets.UTF_8),
+                cacheRootDir = cacheRoot,
+                displayName = "readme.txt",
+            )
+            assertTrue(unsupported is SubtitleCopyResult.Error)
+            assertEquals(countBeforeUnsupported, success1.file.parentFile?.listFiles()?.size ?: 0)
+
+            // Empty stream rejected and temp file deleted
+            val empty = copySubtitleStreamToCache(
+                inputStream = ByteArray(0).inputStream(),
+                cacheRootDir = cacheRoot,
+                displayName = "empty.ass",
+            )
+            assertTrue(empty is SubtitleCopyResult.Error)
+            assertEquals(countBeforeUnsupported, success1.file.parentFile?.listFiles()?.size ?: 0)
+
+            // Whitespace-only stream rejected and temp file deleted
+            val ws = copySubtitleStreamToCache(
+                inputStream = "   \n\t  ".byteInputStream(Charsets.UTF_8),
+                cacheRootDir = cacheRoot,
+                displayName = "blank.vtt",
+            )
+            assertTrue(ws is SubtitleCopyResult.Error)
+            assertEquals(countBeforeUnsupported, success1.file.parentFile?.listFiles()?.size ?: 0)
+
+            // Stream throwing IOException rejected and temp file deleted
+            val failingStream = object : java.io.InputStream() {
+                private var sent = false
+                override fun read(): Int {
+                    if (!sent) {
+                        sent = true
+                        return 'A'.code
+                    }
+                    throw java.io.IOException("Simulated read failure")
+                }
+            }
+            val failed = copySubtitleStreamToCache(
+                inputStream = failingStream,
+                cacheRootDir = cacheRoot,
+                displayName = "broken.ssa",
+            )
+            assertTrue(failed is SubtitleCopyResult.Error)
+            assertEquals(countBeforeUnsupported, success1.file.parentFile?.listFiles()?.size ?: 0)
+        } finally {
+            cacheRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun testExternalSubtitleTrackSyncViaMpvEvents() = runBlocking {
+        val context = createTestContext()
+        val testScope = CoroutineScope(Dispatchers.Unconfined)
+        val viewModel = PlayerViewModel(context, coroutineScope = testScope)
+        withTimeout(2000) { viewModel.engine.status.first { it is EngineStatus.Ready } }
+
+        // Start with embedded English subtitle selected
+        val initialTracks = MPVNode.ArrayNode(
+            arrayOf(
+                createTrackMap(id = 1, type = "audio", lang = "eng", title = "English Audio", selected = true),
+                createTrackMap(id = 2, type = "sub", lang = "eng", title = "Embedded English", selected = true),
+            )
+        )
+        MPVLib.eventProperty("track-list", initialTracks)
+        MPVLib.eventProperty("aid", "1")
+        MPVLib.eventProperty("sid", "2")
+        assertEquals(2, viewModel.trackState.value.selectedSubtitleId)
+
+        // Dispatch sub-add command and simulate MPV reporting updated track-list + sid
+        assertTrue(viewModel.engine.addSubtitleTrack("/cache/external_subtitles/sub_abc.srt", "external.srt"))
+        assertEquals(
+            listOf("sub-add", "/cache/external_subtitles/sub_abc.srt", "select", "external.srt"),
+            MPVLib.executedCommands.last(),
+        )
+        val updatedTracks = MPVNode.ArrayNode(
+            arrayOf(
+                createTrackMap(id = 1, type = "audio", lang = "eng", title = "English Audio", selected = true),
+                createTrackMap(id = 2, type = "sub", lang = "eng", title = "Embedded English", selected = false),
+                createTrackMap(id = 3, type = "sub", title = "external.srt", selected = true),
+            )
+        )
+        MPVLib.eventProperty("track-list", updatedTracks)
+        MPVLib.eventProperty("sid", "3")
+
+        assertEquals(2, viewModel.trackState.value.subtitleTracks.size)
+        assertEquals(3, viewModel.trackState.value.selectedSubtitleId)
+        assertTrue(viewModel.trackState.value.subtitleTracks.first { it.id == 3 }.isSelected)
+        assertFalse(viewModel.trackState.value.subtitleTracks.first { it.id == 2 }.isSelected)
+
+        // Switch back to embedded track
+        viewModel.selectSubtitleTrack(2)
+        assertEquals("2", MPVLib.getPropertyString("sid"))
+        MPVLib.eventProperty("sid", "2")
+        assertEquals(2, viewModel.trackState.value.selectedSubtitleId)
+
+        // Disable subtitles (Off)
+        viewModel.selectSubtitleTrack(null)
+        assertEquals("no", MPVLib.getPropertyString("sid"))
+        MPVLib.eventProperty("sid", "no")
+        assertNull(viewModel.trackState.value.selectedSubtitleId)
+        assertTrue(viewModel.trackState.value.subtitleTracks.none { it.isSelected })
 
         viewModel.engine.destroy()
     }

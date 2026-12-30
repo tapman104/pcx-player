@@ -7,6 +7,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import `is`.xyz.mpv.state.VideoTransform
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,9 +40,8 @@ class MpvEngineTest {
 
     @Test
     fun testMpvEngineImplementsEventObserver() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         @Suppress("USELESS_IS_CHECK")
         assertTrue("MpvEngine must implement MPVLib.EventObserver", engine is MPVLib.EventObserver)
@@ -47,57 +49,66 @@ class MpvEngineTest {
 
     @Test
     fun testEventPropertyLongUpdatesGeometry() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         var reportedGeometry: VideoGeometry? = null
-        eventHandler.onVideoGeometryChanged = { geometry ->
-            reportedGeometry = geometry
+        val job = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.videoGeometry.drop(1).collect { geometry ->
+                reportedGeometry = geometry
+            }
         }
 
-        val observer: MPVLib.EventObserver = eventHandler
-        observer.eventProperty("width", 1920L)
-        assertEquals(1920, reportedGeometry?.width)
-        assertEquals(1920, eventHandler.geometry.value.width)
+        try {
+            val observer: MPVLib.EventObserver = engine
+            observer.eventProperty("width", 1920L)
+            assertEquals(1920, reportedGeometry?.width)
+            assertEquals(1920, engine.videoGeometry.value.width)
 
-        observer.eventProperty("height", 1080L)
-        assertEquals(1080, reportedGeometry?.height)
-        assertEquals(1080, eventHandler.geometry.value.height)
+            observer.eventProperty("height", 1080L)
+            assertEquals(1080, reportedGeometry?.height)
+            assertEquals(1080, engine.videoGeometry.value.height)
 
-        observer.eventProperty("video-rotate", 90L)
-        assertEquals(90, reportedGeometry?.rotationDegrees)
-        assertEquals(90, eventHandler.geometry.value.rotationDegrees)
+            observer.eventProperty("video-rotate", 90L)
+            assertEquals(90, reportedGeometry?.rotationDegrees)
+            assertEquals(90, engine.videoGeometry.value.rotationDegrees)
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test
     fun testEventPropertyDoubleUpdatesPlaybackProgress() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         var reportedPos = 0.0
         var reportedDur = 0.0
-        eventHandler.onPlaybackProgressChanged = { pos, dur ->
-            reportedPos = pos
-            reportedDur = dur
+        val job = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.playbackProgress.drop(1).collect { progress ->
+                reportedPos = progress.positionSec
+                reportedDur = progress.durationSec
+            }
         }
 
-        val observer: MPVLib.EventObserver = eventHandler
-        observer.eventProperty("time-pos", 45.5)
-        assertEquals(45.5, reportedPos, 0.001)
-        assertEquals(45.5, eventHandler.progress.value.positionSec, 0.001)
+        try {
+            val observer: MPVLib.EventObserver = engine
+            observer.eventProperty("time-pos", 45.5)
+            assertEquals(45.5, reportedPos, 0.001)
+            assertEquals(45.5, engine.playbackProgress.value.positionSec, 0.001)
 
-        observer.eventProperty("duration", 120.0)
-        assertEquals(120.0, reportedDur, 0.001)
-        assertEquals(120.0, eventHandler.progress.value.durationSec, 0.001)
+            observer.eventProperty("duration", 120.0)
+            assertEquals(120.0, reportedDur, 0.001)
+            assertEquals(120.0, engine.playbackProgress.value.durationSec, 0.001)
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test
-    fun testInitializationRegistersBothObserversOnce() {
-        val eventHandler = EngineEventHandler()
+    fun testInitializationRegistersOnlyEngineObserverOnce() {
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         assertEquals(0, MPVLib.registeredObservers.size)
 
@@ -105,16 +116,14 @@ class MpvEngineTest {
 
         assertEquals(EngineStatus.Ready, engine.status.value)
         val observers = MPVLib.registeredObservers
-        assertEquals(2, observers.size)
+        assertEquals(1, observers.size)
         assertTrue(observers.contains(engine))
-        assertTrue(observers.contains(eventHandler))
     }
 
     @Test
-    fun testInitFailureRemovesBothObservers() {
-        val eventHandler = EngineEventHandler()
+    fun testInitFailureRemovesObserver() {
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.simulateInitFailure = true
 
@@ -131,9 +140,8 @@ class MpvEngineTest {
 
     @Test
     fun testPostCreateFailureCallsDestroy() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.simulatePostCreateFailure = true
 
@@ -150,37 +158,35 @@ class MpvEngineTest {
     }
 
     @Test
-    fun testDestroyRemovesBothAndResetsHandler() {
-        val eventHandler = EngineEventHandler()
+    fun testDestroyRemovesObserverAndResetsState() {
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
-        assertEquals(2, MPVLib.registeredObservers.size)
+        assertEquals(1, MPVLib.registeredObservers.size)
 
-        // Mutate event handler state
-        eventHandler.eventProperty("pause", true)
-        eventHandler.eventProperty("media-title", "Test Title")
-        assertEquals(true, eventHandler.trackState.value.isPaused)
-        assertEquals("Test Title", eventHandler.trackState.value.mediaTitle)
+        // Mutate state through MPVLib observer forwarding
+        MPVLib.eventProperty("pause", true)
+        MPVLib.eventProperty("media-title", "Test Title")
+        assertEquals(true, engine.trackState.value.isPaused)
+        assertEquals("Test Title", engine.trackState.value.mediaTitle)
 
         engine.destroy()
 
         assertEquals(EngineStatus.NotStarted, engine.status.value)
         assertEquals(0, MPVLib.registeredObservers.size)
-        assertNull(eventHandler.trackState.value.isPaused)
-        assertNull(eventHandler.trackState.value.mediaTitle)
+        assertNull(engine.trackState.value.isPaused)
+        assertNull(engine.trackState.value.mediaTitle)
     }
 
     @Test
     fun testReinitializationDoesNotDuplicateObservers() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         // 1. First initialization
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
-        assertEquals(2, MPVLib.registeredObservers.size)
+        assertEquals(1, MPVLib.registeredObservers.size)
 
         // 2. Destroy
         engine.destroy()
@@ -189,9 +195,8 @@ class MpvEngineTest {
         // 3. Re-initialize on the same engine instance
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         val observers = MPVLib.registeredObservers
-        assertEquals(2, observers.size)
+        assertEquals(1, observers.size)
         assertEquals(1, observers.count { it === engine })
-        assertEquals(1, observers.count { it === eventHandler })
     }
 
     @Test
@@ -216,30 +221,13 @@ class MpvEngineTest {
 
     @Test
     fun testInitFailureWithDestroyFailureClearsFieldsAndRetryDestroySucceeds() {
-        var fakeClockMs = 0L
-        val eventHandler = EngineEventHandler().apply {
-            setHighFrequencyUpdates(true)
-            nowMsProvider = {
-                fakeClockMs += 200L
-                fakeClockMs
-            }
-        }
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
-        // Set up pre-failure state with closures tracking if old callbacks fire
-        var oldGeometryCalls = 0
-        var oldProgressCalls = 0
-        eventHandler.onVideoGeometryChanged = { oldGeometryCalls++ }
-        eventHandler.onPlaybackProgressChanged = { _, _ -> oldProgressCalls++ }
         val staleSurface = android.view.Surface(android.graphics.SurfaceTexture(0))
         engine.onSurfaceCreated(staleSurface)
         engine.playFile("/path/to/stale.mp4")
         engine.onSurfaceChanged(1920, 1080)
-
-        // Reset invocation counts caused by playFile's clearGeometry/clearProgress
-        oldGeometryCalls = 0
-        oldProgressCalls = 0
 
         // Native create succeeds, post-create init throws, AND cleanup destroy throws
         MPVLib.simulatePostCreateFailure = true
@@ -285,61 +273,31 @@ class MpvEngineTest {
         // (a) Assert no stale file was loaded when fresh surface was attached
         assertTrue("Stale file must not be loaded when fresh surface is attached", MPVLib.loadedFiles.isEmpty())
 
-        // (c) Check geometry and progress callbacks by behavior:
-        // Before setting fresh callbacks, trigger property events and confirm old closures do NOT fire
-        MPVLib.eventProperty("width", 1280L)
-        assertEquals("Old geometry callback must not fire", 0, oldGeometryCalls)
-
-        MPVLib.eventProperty("time-pos", 10.0)
-        assertEquals("Old progress callback must not fire", 0, oldProgressCalls)
-
-        // Set fresh callbacks and confirm they fire when property events occur
-        var freshGeometry: VideoGeometry? = null
-        eventHandler.onVideoGeometryChanged = { freshGeometry = it }
-        var freshPos = 0.0
-        var freshDur = 0.0
-        eventHandler.onPlaybackProgressChanged = { pos, dur ->
-            freshPos = pos
-            freshDur = dur
-        }
+        // (c) Verify fresh property forwarding after re-initialization
+        assertEquals(VideoGeometry(), engine.videoGeometry.value)
+        assertEquals(PlaybackProgress(0.0, 0.0), engine.playbackProgress.value)
 
         MPVLib.eventProperty("width", 1920L)
-        assertEquals(1920, freshGeometry?.width)
-        assertEquals("Old geometry callback must still not have fired", 0, oldGeometryCalls)
+        assertEquals(1920, engine.videoGeometry.value.width)
 
         MPVLib.eventProperty("time-pos", 45.0)
-        assertEquals(45.0, freshPos, 0.001)
-        assertEquals("Old progress callback must still not have fired", 0, oldProgressCalls)
+        assertEquals(45.0, engine.playbackProgress.value.positionSec, 0.001)
+
+        MPVLib.eventProperty("duration", 120.0)
+        assertEquals(120.0, engine.playbackProgress.value.durationSec, 0.001)
 
         engine.destroy()
     }
 
     @Test
     fun testInitFailureWithDestroySuccessClearsFieldsImmediately() {
-        var fakeClockMs = 0L
-        val eventHandler = EngineEventHandler().apply {
-            setHighFrequencyUpdates(true)
-            nowMsProvider = {
-                fakeClockMs += 200L
-                fakeClockMs
-            }
-        }
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
-        // Set up pre-failure state with closures tracking if old callbacks fire
-        var oldGeometryCalls = 0
-        var oldProgressCalls = 0
-        eventHandler.onVideoGeometryChanged = { oldGeometryCalls++ }
-        eventHandler.onPlaybackProgressChanged = { _, _ -> oldProgressCalls++ }
         val staleSurface = android.view.Surface(android.graphics.SurfaceTexture(0))
         engine.onSurfaceCreated(staleSurface)
         engine.playFile("/path/to/stale.mp4")
         engine.onSurfaceChanged(1920, 1080)
-
-        // Reset invocation counts caused by playFile's clearGeometry/clearProgress
-        oldGeometryCalls = 0
-        oldProgressCalls = 0
 
         // Native create succeeds, post-create init throws, cleanup destroy succeeds
         MPVLib.simulatePostCreateFailure = true
@@ -379,31 +337,18 @@ class MpvEngineTest {
         // (a) Assert no stale file was loaded when fresh surface was attached
         assertTrue("Stale file must not be loaded when fresh surface is attached", MPVLib.loadedFiles.isEmpty())
 
-        // (c) Check geometry and progress callbacks by behavior:
-        // Before setting fresh callbacks, trigger property events and confirm old closures do NOT fire
-        MPVLib.eventProperty("width", 1280L)
-        assertEquals("Old geometry callback must not fire", 0, oldGeometryCalls)
-
-        MPVLib.eventProperty("time-pos", 10.0)
-        assertEquals("Old progress callback must not fire", 0, oldProgressCalls)
-
-        // Set fresh callbacks and confirm they fire when property events occur
-        var freshGeometry: VideoGeometry? = null
-        eventHandler.onVideoGeometryChanged = { freshGeometry = it }
-        var freshPos = 0.0
-        var freshDur = 0.0
-        eventHandler.onPlaybackProgressChanged = { pos, dur ->
-            freshPos = pos
-            freshDur = dur
-        }
+        // (c) Verify fresh property forwarding after re-initialization
+        assertEquals(VideoGeometry(), engine.videoGeometry.value)
+        assertEquals(PlaybackProgress(0.0, 0.0), engine.playbackProgress.value)
 
         MPVLib.eventProperty("width", 1920L)
-        assertEquals(1920, freshGeometry?.width)
-        assertEquals("Old geometry callback must still not have fired", 0, oldGeometryCalls)
+        assertEquals(1920, engine.videoGeometry.value.width)
 
         MPVLib.eventProperty("time-pos", 45.0)
-        assertEquals(45.0, freshPos, 0.001)
-        assertEquals("Old progress callback must still not have fired", 0, oldProgressCalls)
+        assertEquals(45.0, engine.playbackProgress.value.positionSec, 0.001)
+
+        MPVLib.eventProperty("duration", 120.0)
+        assertEquals(120.0, engine.playbackProgress.value.durationSec, 0.001)
 
         engine.destroy()
     }
@@ -415,9 +360,8 @@ class MpvEngineTest {
     @Test
     fun testDestroyingStatusSetBeforeNativeDestruction() {
         // Verify that status transitions through Destroying before reaching NotStarted.
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         // destroy() must transition to NotStarted (Destroying is transient; we observe the final state)
@@ -431,11 +375,10 @@ class MpvEngineTest {
         // Verify observers are unregistered before MPVLib.destroy() is called.
         // We do this by counting observers inside a destroy-failure scenario:
         // if destroy throws, observers must already be gone.
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
-        assertEquals(2, MPVLib.registeredObservers.size)
+        assertEquals(1, MPVLib.registeredObservers.size)
 
         MPVLib.simulateDestroyFailure = true
         engine.destroy()
@@ -447,34 +390,43 @@ class MpvEngineTest {
 
     @Test
     fun testNoStaleCallbacksAfterDestroy() {
-        // After destroy(), eventHandler is unregistered so property callbacks do not fire.
-        val eventHandler = EngineEventHandler()
+        // After destroy(), MpvEngine is unregistered so native property callbacks do not update state.
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         var geometryCalled = false
         var progressCalled = false
-        eventHandler.onVideoGeometryChanged = { geometryCalled = true }
-        eventHandler.onPlaybackProgressChanged = { _, _ -> progressCalled = true }
+        val geomJob = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.videoGeometry.drop(1).collect { geometryCalled = true }
+        }
+        val progJob = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.playbackProgress.drop(1).collect { progressCalled = true }
+        }
 
-        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
-        engine.destroy()
+        try {
+            engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+            engine.destroy()
 
-        // Simulate native callbacks arriving after destruction
-        eventHandler.eventProperty("width", 1920L)
-        eventHandler.eventProperty("time-pos", 55.0)
-        MPVLib.eventProperty("width", 1920L)
-        MPVLib.eventProperty("time-pos", 55.0)
+            // Reset flags in case destroy()'s reset emitted an update
+            geometryCalled = false
+            progressCalled = false
 
-        assertFalse("Geometry callback must not fire after destroy", geometryCalled)
-        assertFalse("Progress callback must not fire after destroy", progressCalled)
+            // Simulate native callbacks arriving after destruction
+            MPVLib.eventProperty("width", 1920L)
+            MPVLib.eventProperty("time-pos", 55.0)
+
+            assertFalse("Geometry callback must not fire after destroy", geometryCalled)
+            assertFalse("Progress callback must not fire after destroy", progressCalled)
+        } finally {
+            geomJob.cancel()
+            progJob.cancel()
+        }
     }
 
     @Test
     fun testDestroyRecallResetsStatusToNotStarted() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         // First destroy attempt fails
@@ -493,9 +445,8 @@ class MpvEngineTest {
         // Regression: onSurfaceCreated called while onSurfaceDestroyed's detach is pending.
         // The second surface must survive — detachSurfaceInternal should be a no-op when
         // isSurfaceAttached has been set back to true by the new surface.
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         val surface1 = android.view.Surface(android.graphics.SurfaceTexture(0))
@@ -516,9 +467,8 @@ class MpvEngineTest {
 
     @Test
     fun testDetachSurfaceFailureTransitionsToDetachFailedAndDoesNotClaimDetached() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
@@ -546,13 +496,12 @@ class MpvEngineTest {
     @Test
     fun testRepeatedInitializeAndDestroy() {
         // Verify no observer duplication or state corruption across multiple cycles.
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         repeat(3) { i ->
             engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
-            assertEquals("Cycle $i: expected exactly 2 observers", 2, MPVLib.registeredObservers.size)
+            assertEquals("Cycle $i: expected exactly 1 observer", 1, MPVLib.registeredObservers.size)
             assertEquals("Cycle $i: expected Ready", EngineStatus.Ready, engine.status.value)
 
             engine.destroy()
@@ -563,28 +512,33 @@ class MpvEngineTest {
 
     @Test
     fun testDestructionDuringCallbackDoesNotDeadlock() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         var destroyedInsideCallback = false
-        eventHandler.onPlaybackProgressChanged = { _, _ ->
-            // Calling destroy() from within a progress callback
-            engine.destroy()
-            destroyedInsideCallback = true
+        val job = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.playbackProgress.drop(1).collect {
+                if (!destroyedInsideCallback) {
+                    destroyedInsideCallback = true
+                    engine.destroy()
+                }
+            }
         }
 
-        eventHandler.eventProperty("time-pos", 12.34)
-        assertTrue("destroy() must succeed when called from within progress callback", destroyedInsideCallback)
-        assertEquals(EngineStatus.NotStarted, engine.status.value)
+        try {
+            engine.eventProperty("time-pos", 12.34)
+            assertTrue("destroy() must succeed when called from within progress callback", destroyedInsideCallback)
+            assertEquals(EngineStatus.NotStarted, engine.status.value)
+        } finally {
+            job.cancel()
+        }
     }
 
     @Test(timeout = 5000)
     fun testConcurrentCallbacksAndDestructionDoNotDeadlock() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         val keepRunning = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -611,9 +565,8 @@ class MpvEngineTest {
 
     @Test
     fun testRapidSurfaceDestructionAndRecreation() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         repeat(10) { i ->
@@ -639,9 +592,8 @@ class MpvEngineTest {
         // for MPVLib.destroy(). This is verified by observing that an initial destroy() failure
         // followed by a successful destroy() recall calls MPVLib.destroy() exactly once each
         // (two total, one per attempt), which confirms both go through the shared helper.
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         val beforeCount = MPVLib.destroyCallCount
 
@@ -656,9 +608,8 @@ class MpvEngineTest {
 
     @Test
     fun testDestroyOnNotStartedEngineNeverReachesGuard() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         assertEquals(EngineStatus.NotStarted, engine.status.value)
         assertEquals(0, MPVLib.destroyCallCount)
@@ -682,9 +633,8 @@ class MpvEngineTest {
 
     @Test
     fun testDestroyOnFailedEngineDoesNotAttemptNativeDestruction() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.simulateInitFailure = true
         try {
@@ -707,9 +657,8 @@ class MpvEngineTest {
 
     @Test
     fun testConcurrentDestroyCallsOnDestroyFailedInvokePerformDestructionExactlyOnce() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         // First destroy fails -> status is DestroyFailed
@@ -737,9 +686,8 @@ class MpvEngineTest {
 
     @Test(timeout = 5000)
     fun testConcurrentDestroyRaceOnDestroyFailedWithMultipleThreads() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         MPVLib.simulateDestroyFailure = true
@@ -776,52 +724,63 @@ class MpvEngineTest {
 
     @Test
     fun testPlayFileRejectedWhenStatusIsDestroying() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         // Set geometry and progress
-        eventHandler.onPropertyLong("width", 1920L)
-        eventHandler.onPropertyLong("height", 1080L)
-        eventHandler.onPropertyDouble("time-pos", 45.0)
+        engine.eventProperty("width", 1920L)
+        engine.eventProperty("height", 1080L)
+        engine.eventProperty("time-pos", 45.0)
 
         var geometryCallbackCount = 0
         var progressCallbackCount = 0
-        eventHandler.onVideoGeometryChanged = { geometryCallbackCount++ }
-        eventHandler.onPlaybackProgressChanged = { _, _ -> progressCallbackCount++ }
+        val geomJob = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.videoGeometry.drop(1).collect { geometryCallbackCount++ }
+        }
+        val progJob = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.playbackProgress.drop(1).collect { progressCallbackCount++ }
+        }
 
         val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
         engine.onSurfaceCreated(surface)
         MPVLib.loadedFiles.clear()
 
         var playFileStatusDuringDestroy: EngineStatus? = null
+        var geometryCountAfterRejectedPlay = -1
+        var progressCountAfterRejectedPlay = -1
         MPVLib.onDestroy = {
             playFileStatusDuringDestroy = engine.status.value
             // Call playFile while engine is in Destroying state
             engine.playFile("/path/to/rejected.mp4")
+            geometryCountAfterRejectedPlay = geometryCallbackCount
+            progressCountAfterRejectedPlay = progressCallbackCount
         }
 
-        engine.destroy()
+        try {
+            engine.destroy()
 
-        assertEquals(EngineStatus.Destroying, playFileStatusDuringDestroy)
-        assertEquals("playFile during Destroying must not invoke geometry callback", 0, geometryCallbackCount)
-        assertEquals("playFile during Destroying must not invoke progress callback", 0, progressCallbackCount)
-        assertFalse("Rejected file must not have been loaded", MPVLib.loadedFiles.contains("/path/to/rejected.mp4"))
+            assertEquals(EngineStatus.Destroying, playFileStatusDuringDestroy)
+            assertEquals("playFile during Destroying must not invoke geometry callback", 0, geometryCountAfterRejectedPlay)
+            assertEquals("playFile during Destroying must not invoke progress callback", 0, progressCountAfterRejectedPlay)
+            assertFalse("Rejected file must not have been loaded", MPVLib.loadedFiles.contains("/path/to/rejected.mp4"))
 
-        // Re-initialize and attach surface; ensure no stale pending filePath was retained
-        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
-        val freshSurface = android.view.Surface(android.graphics.SurfaceTexture(1))
-        engine.onSurfaceCreated(freshSurface)
-        assertTrue("No pending file must be loaded upon reinitialization", MPVLib.loadedFiles.isEmpty())
-        engine.destroy()
+            // Re-initialize and attach surface; ensure no stale pending filePath was retained
+            engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+            val freshSurface = android.view.Surface(android.graphics.SurfaceTexture(1))
+            engine.onSurfaceCreated(freshSurface)
+            assertTrue("No pending file must be loaded upon reinitialization", MPVLib.loadedFiles.isEmpty())
+            engine.destroy()
+        } finally {
+            geomJob.cancel()
+            progJob.cancel()
+        }
     }
 
     @Test(timeout = 5000)
     fun testInitFailureFollowedByConcurrentDestroyInvokesDestroyExactlyOnce() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.simulatePostCreateFailure = true
 
@@ -870,9 +829,8 @@ class MpvEngineTest {
 
     @Test
     fun testInitializeDuringDestroyingReturnsEarlyWithoutRecreating() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         var initializeAttempted = false
@@ -900,9 +858,8 @@ class MpvEngineTest {
 
     @Test
     fun testInitFailureWithSuccessfulCleanupEndsInFailed() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.simulatePostCreateFailure = true
         MPVLib.simulateDestroyFailure = false
@@ -927,9 +884,8 @@ class MpvEngineTest {
 
     @Test
     fun testInitFailureWithFailedCleanupEndsInDestroyFailed() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.simulatePostCreateFailure = true
         MPVLib.simulateDestroyFailure = true
@@ -950,9 +906,8 @@ class MpvEngineTest {
 
     @Test(timeout = 5000)
     fun testInitFailureFinalizationPreventsConcurrentInitialize() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         // 1. First initialize() creates the native instance, then fails.
         MPVLib.simulatePostCreateFailure = true
@@ -1023,9 +978,8 @@ class MpvEngineTest {
 
     @Test
     fun testFormatSeekArgAvoidsScientificNotation() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         val method = MpvEngine::class.java.getDeclaredMethod("formatSeekArg", java.lang.Double.TYPE).apply {
             isAccessible = true
         }
@@ -1038,9 +992,8 @@ class MpvEngineTest {
 
     @Test
     fun testFormatSeekArgZeroEdgeCase() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         val method = MpvEngine::class.java.getDeclaredMethod("formatSeekArg", java.lang.Double.TYPE).apply {
             isAccessible = true
         }
@@ -1052,9 +1005,8 @@ class MpvEngineTest {
 
     @Test
     fun testDestroyWhileReadyAndSurfaceAttachedFiresDetachSurfaceNativeCalls() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         assertEquals(EngineStatus.Ready, engine.status.value)
 
@@ -1085,9 +1037,8 @@ class MpvEngineTest {
 
     @Test
     fun testAttachSurfaceFailureDoesNotLeaveAttachmentStateAsAttached() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         assertEquals(EngineStatus.Ready, engine.status.value)
 
@@ -1113,9 +1064,8 @@ class MpvEngineTest {
 
     @Test
     fun testSeekRejectsNonFiniteValues() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         assertEquals(EngineStatus.Ready, engine.status.value)
         MPVLib.executedCommands.clear()
@@ -1151,9 +1101,8 @@ class MpvEngineTest {
 
     @Test
     fun testSetVideoTransformWhenNotReadyDoesNothing() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
 
         MPVLib.setPropertyDoubleCalls.clear()
         engine.setVideoTransform(VideoTransform(zoom = 2.0f, panX = 0.5, panY = -0.25))
@@ -1162,9 +1111,8 @@ class MpvEngineTest {
 
     @Test
     fun testSetVideoTransformConvertsLinearZoomToLog2AndSetsProperties() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         assertEquals(EngineStatus.Ready, engine.status.value)
         MPVLib.setPropertyDoubleCalls.clear()
@@ -1191,96 +1139,81 @@ class MpvEngineTest {
 
     @Test
     fun testExplicitForwardAndBackwardSeeksBypassThrottleAndPlayFileDoesNotLeakProgress() {
-        var fakeClockMs = 1_000L
-        val eventHandler = EngineEventHandler().apply {
-            nowMsProvider = { fakeClockMs }
-        }
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
         engine.onSurfaceCreated(surface)
 
         val emissions = mutableListOf<PlaybackProgress>()
-        eventHandler.onPlaybackProgressChanged = { pos, dur ->
-            emissions.add(PlaybackProgress(pos, dur))
+        val progJob = CoroutineScope(Dispatchers.Unconfined).launch {
+            engine.playbackProgress.drop(1).collect { emissions.add(it) }
         }
 
-        engine.playFile("/path/to/file_a.mp4")
-        val resetEmissionsAfterFirstPlay = emissions.size
-        MPVLib.eventProperty("duration", 120.0)
-        MPVLib.eventProperty("time-pos", 10.0)
-        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+        try {
+            engine.playFile("/path/to/file_a.mp4")
+            val resetEmissionsAfterFirstPlay = emissions.size
+            MPVLib.eventProperty("duration", 120.0)
+            MPVLib.eventProperty("time-pos", 10.0)
+            assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
 
-        // Forward seek inside 200ms throttle window suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
-        fakeClockMs = 1_020L
-        engine.seekBy(15.0)
-        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size) // no duplicate on command itself
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
-        fakeClockMs = 1_025L
-        MPVLib.eventProperty("time-pos", 10.5) // stale/provisional during seek
-        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
-        fakeClockMs = 1_030L
-        MPVLib.eventProperty("time-pos", 25.0) // real position before restart
-        assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
-        fakeClockMs = 1_035L
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
-        assertEquals(25.0, eventHandler.playbackProgress.value.positionSec, 0.001)
+            // Forward seek suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
+            engine.seekBy(15.0)
+            assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size) // no duplicate on command itself
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+            MPVLib.eventProperty("time-pos", 10.5) // stale/provisional during seek
+            assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+            MPVLib.eventProperty("time-pos", 25.0) // real position before restart
+            assertEquals(resetEmissionsAfterFirstPlay + 2, emissions.size)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+            assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+            assertEquals(25.0, engine.playbackProgress.value.positionSec, 0.001)
 
-        // Backward seek inside 200ms throttle window suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
-        fakeClockMs = 1_050L
-        engine.seekBy(-10.0)
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
-        fakeClockMs = 1_055L
-        MPVLib.eventProperty("time-pos", 25.2) // stale/provisional during seek
-        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
-        fakeClockMs = 1_060L
-        MPVLib.eventProperty("time-pos", 15.0)
-        assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
-        fakeClockMs = 1_065L
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
-        assertEquals(15.0, eventHandler.playbackProgress.value.positionSec, 0.001)
+            // Backward seek suppresses stale/provisional time-pos and emits on PLAYBACK_RESTART
+            engine.seekBy(-10.0)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+            MPVLib.eventProperty("time-pos", 25.2) // stale/provisional during seek
+            assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+            MPVLib.eventProperty("time-pos", 15.0)
+            assertEquals(resetEmissionsAfterFirstPlay + 3, emissions.size)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+            assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
+            assertEquals(15.0, engine.playbackProgress.value.positionSec, 0.001)
 
-        // Absolute seek inside 200ms throttle window suppresses time-pos during seek and emits on PLAYBACK_RESTART
-        fakeClockMs = 1_080L
-        engine.seekTo(80.0)
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
-        fakeClockMs = 1_090L
-        MPVLib.eventProperty("time-pos", 80.0)
-        assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
-        fakeClockMs = 1_095L
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
-        assertEquals(resetEmissionsAfterFirstPlay + 5, emissions.size)
-        assertEquals(80.0, eventHandler.playbackProgress.value.positionSec, 0.001)
+            // Absolute seek suppresses time-pos during seek and emits on PLAYBACK_RESTART
+            engine.seekTo(80.0)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_SEEK)
+            MPVLib.eventProperty("time-pos", 80.0)
+            assertEquals(resetEmissionsAfterFirstPlay + 4, emissions.size)
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART)
+            assertEquals(resetEmissionsAfterFirstPlay + 5, emissions.size)
+            assertEquals(80.0, engine.playbackProgress.value.positionSec, 0.001)
 
-        // Switching to file B via playFile resets progress and does not leak file A's position/duration
-        fakeClockMs = 1_100L
-        engine.playFile("/path/to/file_b.mp4")
-        assertEquals(PlaybackProgress(0.0, 0.0), eventHandler.playbackProgress.value)
-        assertEquals(0.0, eventHandler.currentPositionSec, 0.001)
-        assertEquals(0.0, eventHandler.currentDurationSec, 0.001)
+            // Switching to file B via playFile resets progress and does not leak file A's position/duration
+            engine.playFile("/path/to/file_b.mp4")
+            assertEquals(PlaybackProgress(0.0, 0.0), engine.playbackProgress.value)
+            assertEquals(0.0, engine.currentPositionSec, 0.001)
+            assertEquals(0.0, engine.currentDurationSec, 0.001)
 
-        // Stale END_FILE from replaced file does not re-emit old progress
-        val countBeforeEnd = emissions.size
-        MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
-        assertEquals(countBeforeEnd, emissions.size)
+            // Stale END_FILE from replaced file does not re-emit old progress
+            val countBeforeEnd = emissions.size
+            MPVLib.event(MPVLib.MpvEvent.MPV_EVENT_END_FILE)
+            assertEquals(countBeforeEnd, emissions.size)
 
-        // First progress update for file B emits immediately inside 200ms of file A's last seek
-        fakeClockMs = 1_110L
-        MPVLib.eventProperty("time-pos", 0.5)
-        assertEquals(PlaybackProgress(0.5, 0.0), eventHandler.playbackProgress.value)
-        assertEquals(countBeforeEnd + 1, emissions.size)
-
-        engine.destroy()
+            // First progress update for file B emits immediately
+            MPVLib.eventProperty("time-pos", 0.5)
+            assertEquals(PlaybackProgress(0.5, 0.0), engine.playbackProgress.value)
+            assertEquals(countBeforeEnd + 1, emissions.size)
+        } finally {
+            progJob.cancel()
+            engine.destroy()
+        }
     }
 
     @Test
     fun flushPending_doesNotLoadFile_whenSurfaceNotAttached() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         val testFile = "/storage/emulated/0/Movies/pending_without_surface.mkv"
 
         // Queue file before initialization while no surface exists
@@ -1305,17 +1238,16 @@ class MpvEngineTest {
 
     @Test
     fun playFile_syncsAfterAttach() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         val testFile = "/storage/emulated/0/Movies/sync_after_attach.mkv"
 
         engine.playFile(testFile)
-        assertNull("Pending playFile must clear pause state to null before load", eventHandler.trackState.value.isPaused)
+        assertNull("Pending playFile must clear pause state to null before load", engine.trackState.value.isPaused)
 
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
         assertTrue(MPVLib.loadedFiles.isEmpty())
-        assertNull("Pause state must remain undetermined before surface attachment", eventHandler.trackState.value.isPaused)
+        assertNull("Pause state must remain undetermined before surface attachment", engine.trackState.value.isPaused)
 
         val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
         engine.onSurfaceCreated(surface)
@@ -1325,7 +1257,7 @@ class MpvEngineTest {
         assertEquals(
             "Pause state after attach must reflect fake MPV pause property",
             MPVLib.getPropertyBoolean("pause"),
-            eventHandler.trackState.value.isPaused,
+            engine.trackState.value.isPaused,
         )
 
         engine.destroy()
@@ -1333,9 +1265,8 @@ class MpvEngineTest {
 
     @Test
     fun eofReachedTrue_emitsPlaybackEndedWithoutEndFileEvent() {
-        val eventHandler = EngineEventHandler()
         val context = createTestContext()
-        val engine = MpvEngine(context, eventHandler)
+        val engine = MpvEngine(context)
         engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
 
         assertTrue(
@@ -1358,5 +1289,99 @@ class MpvEngineTest {
         }
 
         engine.destroy()
+    }
+
+    @Test
+    fun addSubtitleTrack_dispatchesSubAddSelectCommand() {
+        val context = createTestContext()
+        val engine = MpvEngine(context)
+        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+        MPVLib.executedCommands.clear()
+
+        assertTrue(engine.addSubtitleTrack("/cache/external_subtitles/sub_1.srt", "English.srt"))
+        assertEquals(
+            listOf("sub-add", "/cache/external_subtitles/sub_1.srt", "select", "English.srt"),
+            MPVLib.executedCommands.last(),
+        )
+
+        assertTrue(engine.addSubtitleTrack("/cache/external_subtitles/sub_2.ass"))
+        assertEquals(
+            listOf("sub-add", "/cache/external_subtitles/sub_2.ass", "select"),
+            MPVLib.executedCommands.last(),
+        )
+
+        engine.destroy()
+    }
+
+    @Test
+    fun addSubtitleTrack_returnsFalseWhenNotReadyBlankOrCommandFails() {
+        val context = createTestContext()
+        val engine = MpvEngine(context)
+
+        // Not ready
+        assertFalse(engine.addSubtitleTrack("/cache/sub.srt", "sub.srt"))
+        assertTrue(MPVLib.executedCommands.isEmpty())
+
+        engine.initialize(configDir = "/tmp/config", cacheDir = "/tmp/cache")
+
+        // Blank path
+        assertFalse(engine.addSubtitleTrack("   ", "sub.srt"))
+        assertTrue(MPVLib.executedCommands.isEmpty())
+
+        // Native command failure
+        MPVLib.simulateCommandFailure = true
+        assertFalse(engine.addSubtitleTrack("/cache/sub.srt", "sub.srt"))
+        assertTrue(MPVLib.executedCommands.isEmpty())
+
+        engine.destroy()
+    }
+
+    @Test
+    fun testPlayFileResetsTrackState() {
+        val context = createTestContext()
+        val engine = MpvEngine(context)
+
+        // Set non-default track and pause state via MpvEngine forwarding
+        engine.eventProperty("aid", "2")
+        engine.eventProperty("sid", "5")
+        engine.eventProperty("media-title", "Old File Movie")
+        engine.eventProperty("pause", true)
+
+        val beforeState = engine.trackState.value
+        assertEquals(2, beforeState.selectedAudioId)
+        assertEquals(5, beforeState.selectedSubtitleId)
+        assertEquals("Old File Movie", beforeState.mediaTitle)
+        assertEquals(true, beforeState.isPaused)
+
+        // Calling playFile on engine must reset trackState to defaults
+        engine.playFile("/path/to/new_video.mp4")
+
+        val afterState = engine.trackState.value
+        assertTrue(afterState.audioTracks.isEmpty())
+        assertTrue(afterState.subtitleTracks.isEmpty())
+        assertNull(afterState.selectedAudioId)
+        assertNull(afterState.selectedSubtitleId)
+        assertNull(afterState.mediaTitle)
+        assertNull(afterState.isPaused)
+    }
+
+    @Test
+    fun testPlayFileResetsGeometryProgressAndTrackState() {
+        val context = createTestContext()
+        val engine = MpvEngine(context)
+
+        engine.eventProperty("width", 1920L)
+        engine.eventProperty("time-pos", 75.0)
+        engine.eventProperty("aid", "1")
+
+        assertEquals(1920, engine.videoGeometry.value.width)
+        assertEquals(75.0, engine.playbackProgress.value.positionSec, 0.001)
+        assertEquals(1, engine.trackState.value.selectedAudioId)
+
+        engine.playFile("/path/to/video.mp4")
+
+        assertEquals(VideoGeometry(), engine.videoGeometry.value)
+        assertEquals(PlaybackProgress(0.0, 0.0), engine.playbackProgress.value)
+        assertNull(engine.trackState.value.selectedAudioId)
     }
 }

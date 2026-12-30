@@ -5,13 +5,16 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 import android.net.Uri
 import com.potato.player.BuildConfig
@@ -33,6 +37,12 @@ import `is`.xyz.mpv.state.VideoDisplayMode
 import `is`.xyz.mpv.state.VideoDisplayState
 import `is`.xyz.mpv.state.VideoTransform
 import `is`.xyz.mpv.ui.UriUtils
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.UUID
 
 // ---------------------------------------------------------------------------
 // UI state
@@ -121,6 +131,105 @@ internal fun matchesLanguage(trackLang: String?, targetCode: String): Boolean {
     return false
 }
 
+internal val SUPPORTED_SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt")
+private const val EXTERNAL_SUBTITLE_CACHE_DIR = "external_subtitles"
+
+internal sealed interface SubtitleCopyResult {
+    data class Success(val file: File, val displayName: String) : SubtitleCopyResult
+    data class Error(val message: String, val cause: Throwable? = null) : SubtitleCopyResult
+}
+
+internal fun extractSubtitleExtension(fileName: String): String? {
+    val cleanName = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+    val dotIndex = cleanName.lastIndexOf('.')
+    if (dotIndex < 0 || dotIndex == cleanName.lastIndex) return null
+    return cleanName.substring(dotIndex + 1).lowercase(Locale.ROOT)
+}
+
+internal fun isSupportedSubtitleExtension(extension: String?): Boolean {
+    return extension != null && extension.lowercase(Locale.ROOT) in SUPPORTED_SUBTITLE_EXTENSIONS
+}
+
+internal fun buildSubtitleCacheFileName(
+    extension: String,
+    uniqueId: String = UUID.randomUUID().toString(),
+): String = "sub_${uniqueId}.${extension.lowercase(Locale.ROOT)}"
+
+internal fun isSubtitleFileUsable(file: File): Boolean {
+    if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) {
+        return false
+    }
+    return try {
+        file.inputStream().use { input ->
+            val buffer = ByteArray(4096)
+            val read = input.read(buffer)
+            if (read <= 0) return false
+            var start = 0
+            if (read >= 3 &&
+                (buffer[0].toInt() and 0xFF) == 0xEF &&
+                (buffer[1].toInt() and 0xFF) == 0xBB &&
+                (buffer[2].toInt() and 0xFF) == 0xBF
+            ) {
+                start = 3
+            } else if (read >= 2) {
+                val b0 = buffer[0].toInt() and 0xFF
+                val b1 = buffer[1].toInt() and 0xFF
+                if ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)) {
+                    start = 2
+                }
+            }
+            val hasContentByte = (start until read).any { i ->
+                val b = buffer[i].toInt() and 0xFF
+                b != 0x00 && b != 0x20 && b != 0x09 && b != 0x0A && b != 0x0D
+            }
+            hasContentByte || file.length() > read
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
+
+internal fun copySubtitleStreamToCache(
+    inputStream: InputStream,
+    cacheRootDir: File,
+    displayName: String,
+): SubtitleCopyResult {
+    val cleanName = displayName.substringAfterLast('/').substringAfterLast('\\').trim()
+    val extension = extractSubtitleExtension(cleanName)
+    if (!isSupportedSubtitleExtension(extension)) {
+        return SubtitleCopyResult.Error("Unsupported subtitle format. Supported: .srt, .ass, .ssa, .vtt")
+    }
+    val subDir = File(cacheRootDir, EXTERNAL_SUBTITLE_CACHE_DIR)
+    if (!subDir.exists() && !subDir.mkdirs() && !subDir.exists()) {
+        return SubtitleCopyResult.Error("Failed to prepare subtitle cache directory")
+    }
+    val targetFile = File(subDir, buildSubtitleCacheFileName(extension!!))
+    return try {
+        var totalBytes = 0L
+        FileOutputStream(targetFile).use { output ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val read = inputStream.read(buffer)
+                if (read == -1) break
+                if (read > 0) {
+                    output.write(buffer, 0, read)
+                    totalBytes += read
+                }
+            }
+            output.flush()
+        }
+        if (totalBytes <= 0L || !isSubtitleFileUsable(targetFile)) {
+            targetFile.delete()
+            SubtitleCopyResult.Error("Selected subtitle file is empty or invalid")
+        } else {
+            SubtitleCopyResult.Success(file = targetFile, displayName = cleanName)
+        }
+    } catch (e: Exception) {
+        targetFile.delete()
+        SubtitleCopyResult.Error("Failed to copy subtitle file", cause = e)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ViewModel
 // ---------------------------------------------------------------------------
@@ -134,19 +243,22 @@ class PlayerViewModel(
 
     private val scope = coroutineScope ?: viewModelScope
 
-    internal val eventHandler = EngineEventHandler()
-
     // -- engine is public so PlayScreen can hand it to MpvSurfaceView -------
     // MpvEngine owns pending-file management and coordinates engine/surface readiness.
     // PlayerViewModel delegates playback requests directly to MpvEngine instead of implementing
     // a second pending-file queue.
     // Threading contract: Engine lifecycle, playback, and surface operations must execute on
     // the same designated thread (currently the Android main thread / viewModelScope).
-    val engine: MpvEngine = MpvEngine(appContext, eventHandler)
+    val engine: MpvEngine = MpvEngine(appContext)
+
+    private val _subtitleError = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val subtitleError: SharedFlow<String> = _subtitleError.asSharedFlow()
 
     val playbackEnded: SharedFlow<Unit> = engine.playbackEnded
 
-    val trackState: StateFlow<TrackState> = eventHandler.trackState
+    val trackState: StateFlow<TrackState> = engine.trackState
+
+    internal var subtitleIoDispatcher: CoroutineDispatcher = Dispatchers.IO
 
     private val _explicitFileName = MutableStateFlow<String?>(null)
 
@@ -174,7 +286,7 @@ class PlayerViewModel(
     val uiState: StateFlow<PlayerUiState> = combine(
         _explicitFileName,
         engine.status,
-        eventHandler.trackState,
+        engine.trackState,
         _isLoadingNewFile,
     ) { explicitName, status, tracks, loadingNewFile ->
         // Precedence rule: An explicitly-set filename (e.g. from loadFile or loadUri)
@@ -205,7 +317,7 @@ class PlayerViewModel(
         }
     }
 
-    val playbackProgress: StateFlow<PlaybackProgress> = eventHandler.playbackProgress
+    val playbackProgress: StateFlow<PlaybackProgress> = engine.playbackProgress
 
     private val _videoDisplayState = MutableStateFlow(VideoDisplayState())
     internal val videoDisplayState: StateFlow<VideoDisplayState> = _videoDisplayState.asStateFlow()
@@ -229,7 +341,7 @@ class PlayerViewModel(
      */
     val orientationState: StateFlow<OrientationState> = combine(
         preferencesRepository.orientationMode,
-        eventHandler.videoGeometry,
+        engine.videoGeometry,
         _orientationOverride,
     ) { mode, geometry, override ->
         OrientationState(
@@ -261,7 +373,7 @@ class PlayerViewModel(
         MPVLib.addLogObserver(logObserver)
         // Centralized collector applying video transform (zoom/pan) and display mode to MPV whenever the engine becomes Ready
         scope.launch {
-            combine(engine.status, _videoDisplayState, eventHandler.videoGeometry) { status, displayState, geometry ->
+            combine(engine.status, _videoDisplayState, engine.videoGeometry) { status, displayState, geometry ->
                 EngineDisplayState(
                     isReady = status is EngineStatus.Ready,
                     displayState = displayState,
@@ -284,8 +396,8 @@ class PlayerViewModel(
                         (old is EngineStatus.DestroyFailed) == (new is EngineStatus.DestroyFailed)
                 },
                 _restoreState,
-                eventHandler.lifecycleState,
-                eventHandler.playbackProgress.distinctUntilChanged { old, new ->
+                engine.lifecycleState,
+                engine.playbackProgress.distinctUntilChanged { old, new ->
                     (old.durationSec > 0.0) == (new.durationSec > 0.0)
                 },
             ) { status, restoreState, lifecycle, progress ->
@@ -336,7 +448,7 @@ class PlayerViewModel(
         }
         // Clear isLoadingNewFile on the first post-load mpv event, even while engine/restore is still loading.
         scope.launch {
-            eventHandler.trackState
+            engine.trackState
                 .filter { it.isPaused != null || it.audioTracks.isNotEmpty() || it.subtitleTracks.isNotEmpty() }
                 .collect {
                     if (_isLoadingNewFile.value) {
@@ -445,7 +557,7 @@ class PlayerViewModel(
         _isShutterVisible.value = true
         _restoreState.value = PlaybackRestoreState.Loading(loadId, path)
         engine.playFile(path)
-        activeLoadGeneration = eventHandler.lifecycleState.value.loadGeneration
+        activeLoadGeneration = engine.lifecycleState.value.loadGeneration
         scope.launch {
             val saved = playbackStateRepository.getPlaybackState(path)
             // Guard against a stale async Room result overwriting a newer loadFile().
@@ -463,10 +575,10 @@ class PlayerViewModel(
         }
     }
 
-    fun currentRawPositionSec(): Double = eventHandler.currentPositionSec
+    fun currentRawPositionSec(): Double = engine.currentPositionSec
 
     fun setProgressUiState(controlsVisible: Boolean, isSeekBarDragging: Boolean, isPipMode: Boolean) {
-        eventHandler.setHighFrequencyUpdates(!isPipMode && (controlsVisible || isSeekBarDragging))
+        engine.setHighFrequencyUpdates(!isPipMode && (controlsVisible || isSeekBarDragging))
     }
 
     fun togglePlayPause() {
@@ -529,8 +641,100 @@ class PlayerViewModel(
         restoreState.loadIdOrNull?.let { subtitleRestore.confirmedAfterTracksLoadId = it }
         engine.selectSubtitleTrack(id)
         val path = restoreState.videoPathOrNull ?: return
+        val selectedTrack = id?.let { targetId ->
+            engine.trackState.value.subtitleTracks.firstOrNull { it.id == targetId }
+        }
+        if (selectedTrack?.isExternal == true) return
         scope.launch {
             playbackStateRepository.updateSubtitleTrack(path, id)
+        }
+    }
+
+    /**
+     * Imports an external subtitle file from a document provider URI into the app-private cache
+     * directory off the main thread, validates it, and loads it via mpv's `sub-add ... select`.
+     */
+    fun addExternalSubtitle(uri: Uri) {
+        if (!engine.isReady) {
+            AppLogger.w(TAG, "Cannot add external subtitle: engine is not ready")
+            _subtitleError.tryEmit("Player is not ready to load subtitles")
+            return
+        }
+        val targetLoadId = _restoreState.value.loadIdOrNull
+        val targetGeneration = activeLoadGeneration
+        scope.launch {
+            val copyResult = withContext(subtitleIoDispatcher) {
+                importSubtitleUriToCache(uri)
+            }
+            when (copyResult) {
+                is SubtitleCopyResult.Error -> {
+                    Log.w(TAG, copyResult.message, copyResult.cause)
+                    AppLogger.w(TAG, copyResult.message, copyResult.cause)
+                    _subtitleError.tryEmit(copyResult.message)
+                }
+                is SubtitleCopyResult.Success -> {
+                    val playbackChanged =
+                        targetLoadId != _restoreState.value.loadIdOrNull ||
+                            targetGeneration != activeLoadGeneration
+                    if (playbackChanged || !engine.isReady) {
+                        copyResult.file.delete()
+                        if (playbackChanged) {
+                            AppLogger.i(TAG, "Discarding imported subtitle because playback changed")
+                        } else {
+                            AppLogger.w(TAG, "Discarding imported subtitle because engine is no longer ready")
+                            _subtitleError.tryEmit("Player is not ready to load subtitles")
+                        }
+                        return@launch
+                    }
+
+                    // Prevent automatic language/saved-track restore from overriding the newly added subtitle.
+                    val prevUserSelected = subtitleRestore.userSelected
+                    val prevConfirmedLoadId = subtitleRestore.confirmedAfterTracksLoadId
+                    subtitleRestore.userSelected = true
+                    targetLoadId?.let { subtitleRestore.confirmedAfterTracksLoadId = it }
+
+                    val added = engine.addSubtitleTrack(copyResult.file.absolutePath, copyResult.displayName)
+                    if (!added) {
+                        subtitleRestore.userSelected = prevUserSelected
+                        subtitleRestore.confirmedAfterTracksLoadId = prevConfirmedLoadId
+                        copyResult.file.delete()
+                        Log.e(TAG, "Failed to load external subtitle into mpv")
+                        AppLogger.e(TAG, "Failed to load external subtitle into mpv")
+                        _subtitleError.tryEmit("Failed to load subtitle file")
+                        return@launch
+                    }
+                    AppLogger.i(TAG, "Added external subtitle: ${copyResult.displayName}")
+                }
+            }
+        }
+    }
+
+    private fun importSubtitleUriToCache(uri: Uri): SubtitleCopyResult {
+        val displayName = try {
+            UriUtils.getDisplayName(appContext, uri)
+        } catch (e: SecurityException) {
+            return SubtitleCopyResult.Error("Permission denied while reading subtitle file", cause = e)
+        } catch (e: Exception) {
+            return SubtitleCopyResult.Error("Failed to read subtitle file metadata", cause = e)
+        }
+
+        val extension = extractSubtitleExtension(displayName)
+        if (!isSupportedSubtitleExtension(extension)) {
+            return SubtitleCopyResult.Error("Unsupported subtitle format. Supported: .srt, .ass, .ssa, .vtt")
+        }
+
+        val inputStream = try {
+            appContext.contentResolver.openInputStream(uri)
+        } catch (e: SecurityException) {
+            return SubtitleCopyResult.Error("Permission denied while reading subtitle file", cause = e)
+        } catch (e: FileNotFoundException) {
+            return SubtitleCopyResult.Error("Subtitle file could not be found", cause = e)
+        } catch (e: Exception) {
+            return SubtitleCopyResult.Error("Failed to open subtitle file", cause = e)
+        } ?: return SubtitleCopyResult.Error("Failed to open subtitle file")
+
+        return inputStream.use { stream ->
+            copySubtitleStreamToCache(stream, appContext.cacheDir, displayName)
         }
     }
 
@@ -610,7 +814,7 @@ class PlayerViewModel(
             combine(
                 engine.status.map { it is EngineStatus.Ready }.distinctUntilChanged(),
                 preferredLangFlow,
-                eventHandler.trackState.map(tracksSelector).distinctUntilChanged(),
+                engine.trackState.map(tracksSelector).distinctUntilChanged(),
                 _restoreState,
             ) { isReady, preferredLang, (tracks, selectedTrackId), restoreState ->
                 if (!isReady || restoreState is PlaybackRestoreState.Loading) {
@@ -682,11 +886,11 @@ class PlayerViewModel(
 
     private fun saveCurrentProgress(
         targetScope: CoroutineScope = scope,
-        durationSec: Double = eventHandler.currentDurationSec,
+        durationSec: Double = engine.currentDurationSec,
     ) {
         val restoreState = _restoreState.value as? PlaybackRestoreState.Loaded ?: return
         val path = restoreState.videoPath
-        val currentPos = eventHandler.currentPositionSec
+        val currentPos = engine.currentPositionSec
         if (currentPos <= 0.0) return
         val positionToSave = if (durationSec > 0.0 && currentPos >= durationSec - END_OF_FILE_EPSILON_SEC) {
             0.0
