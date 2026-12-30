@@ -57,6 +57,9 @@ class PlayerActivity : ComponentActivity() {
     private var areControlsVisible: Boolean = true
     private val isPipMode = mutableStateOf(false)
     private var hideSystemBarsJob: kotlinx.coroutines.Job? = null
+    private val insetsController by lazy {
+        WindowCompat.getInsetsController(window, window.decorView)
+    }
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -71,7 +74,6 @@ class PlayerActivity : ComponentActivity() {
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController.hide(WindowInsetsCompat.Type.systemBars())
@@ -121,8 +123,6 @@ class PlayerActivity : ComponentActivity() {
 
     private fun setSystemBarsVisible(visible: Boolean) {
         areControlsVisible = visible
-        Log.i(TAG, "setSystemBarsVisible: visible=$visible")
-        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
         insetsController.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         hideSystemBarsJob?.cancel()
@@ -153,7 +153,6 @@ class PlayerActivity : ComponentActivity() {
         isPipMode.value = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
             // Hide immediately on PiP entry, no delay
-            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             setSystemBarsVisible(areControlsVisible)

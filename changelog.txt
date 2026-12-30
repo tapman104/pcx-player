@@ -769,3 +769,40 @@ unnecessary re-evaluations, with no behavior changes or new abstractions.
   because duration is deduplicated rather than time-throttled, so it is
   always current.
 
+**30.12.2026
+
+*feat: add external subtitle file support
+
+- Add "Add subtitle file" action to SubtitleTrackSheet, above the track
+  list, with a divider separating it from Off/track rows
+- Keep existing settings gear -> Appearance toggle unchanged
+- Wire Android OpenDocument picker in PlayScreen, pass selected URI to
+  PlayerViewModel.addExternalSubtitle()
+
+*refactor: MpvEngine privately owns EngineEventHandler as sole MPVLib observer
+
+- EngineEventHandler no longer implements MPVLib.EventObserver directly;
+  MpvEngine now forwards all 6 observer callbacks to it internally
+- MpvEngine is the only class registered with MPVLib.addObserver/removeObserver
+- PlayerViewModel no longer holds a direct EngineEventHandler reference;
+  all state (trackState, videoGeometry, playbackProgress, lifecycleState,
+  currentPositionSec, currentDurationSec) is now read through MpvEngine
+- Update all affected tests to route through the correct owning layer:
+  handler-internal behavior tested in EngineEventHandlerTest, forwarding/
+  observer-count behavior tested in MpvEngineTest, ViewModel integration
+  tests read state via viewModel.engine instead of viewModel.eventHandler
+- Fix 2 stale test assertions expecting manual seekTo() to use
+  "absolute+keyframes"; manual UI seeks correctly use "absolute+exact"
+  per the existing resume-vs-manual seek split (resume-on-reopen still
+  correctly uses seekToKeyframe())
+
+*fix(player): cache insets controller and drop per-toggle log
+
+- Hoist WindowCompat.getInsetsController(window, window.decorView) into
+  a single lazily-initialized field instead of rebuilding it in
+  onCreate, setSystemBarsVisible, and onPictureInPictureModeChanged.
+- Remove the Log.i call in setSystemBarsVisible, which fired on every
+  resume, focus change, config change, and controls toggle.
+
+No behavior change; PlayerSeekBar.kt and PlayerGestureHandler.kt
+untouched.
