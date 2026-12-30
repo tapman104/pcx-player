@@ -1,8 +1,11 @@
 package `is`.xyz.mpv
 
 import android.app.Activity
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -65,6 +68,18 @@ import `is`.xyz.mpv.ui.VideoSurface
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 
+private val SUBTITLE_PICKER_MIME_TYPES = arrayOf(
+    "application/x-subrip",
+    "text/vtt",
+    "text/x-ssa",
+    "application/x-ssa",
+    "text/x-ass",
+    "application/x-ass",
+    "text/plain",
+    "application/octet-stream",
+    "*/*",
+)
+
 private enum class TrackDialogType {
     NONE,
     AUDIO,
@@ -102,6 +117,20 @@ fun PlayScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+
+    val subtitlePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.addExternalSubtitle(uri)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.subtitleError.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Brightness gesture overrides window.attributes.screenBrightness, which otherwise
     // stays overridden (system auto-brightness stays disabled) after leaving this screen.
@@ -495,6 +524,15 @@ fun PlayScreen(
                 viewModel.selectSubtitleTrack(trackId)
                 activeDialog = TrackDialogType.NONE
                 resetHideTimer()
+            },
+            onAddSubtitleClick = {
+                resetHideTimer()
+                try {
+                    subtitlePickerLauncher.launch(SUBTITLE_PICKER_MIME_TYPES)
+                } catch (e: Exception) {
+                    AppLogger.e("PlayScreen", "Failed to launch subtitle picker", e)
+                    Toast.makeText(context, "Unable to open file picker", Toast.LENGTH_SHORT).show()
+                }
             },
             onDismiss = {
                 activeDialog = TrackDialogType.NONE
