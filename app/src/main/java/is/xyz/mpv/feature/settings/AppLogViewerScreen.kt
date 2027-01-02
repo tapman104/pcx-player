@@ -52,6 +52,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import `is`.xyz.mpv.AppLogger
 import `is`.xyz.mpv.LogEntry
 import `is`.xyz.mpv.LogSeverity
@@ -92,18 +95,19 @@ fun AppLogViewerScreen(
     }
     var showClearDialog by remember { mutableStateOf(false) }
 
-    // Polling runs only while AppLogViewerScreen is in composition.
-    // When the user navigates back to SettingsHub or leaves the screen,
-    // the coroutine launched by LaunchedEffect(Unit) is automatically cancelled.
-    LaunchedEffect(Unit) {
-        while (true) {
-            val previewLogs = withContext(Dispatchers.IO) {
-                AppLogger.loadLogPreview()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    // Polling runs only while AppLogViewerScreen is visible (STARTED+); pauses when backgrounded.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val previewLogs = withContext(Dispatchers.IO) {
+                    AppLogger.loadLogPreview()
+                }
+                if (previewLogs != logs) {
+                    logs = previewLogs
+                }
+                delay(5_000L)
             }
-            if (previewLogs != logs) {
-                logs = previewLogs
-            }
-            delay(5_000L)
         }
     }
 

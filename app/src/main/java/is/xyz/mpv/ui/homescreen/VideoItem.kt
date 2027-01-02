@@ -57,6 +57,7 @@ import `is`.xyz.mpv.ui.TimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 private object VideoThumbnailLoader {
     private val maxMemory = (Runtime.getRuntime().maxMemory() / 1024).toInt()
@@ -66,13 +67,18 @@ private object VideoThumbnailLoader {
             return value.byteCount / 1024
         }
     }
+    // ponytail: in-memory per-session failure set; a file replaced in place at the same URI won't retry until restart.
+    private val failedUris: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun getCached(mediaFile: MediaFile): Bitmap? = cache.get(mediaFile.uri.toString())
+
+    fun hasFailed(mediaFile: MediaFile): Boolean = mediaFile.uri.toString() in failedUris
 
     suspend fun loadThumbnail(context: Context, mediaFile: MediaFile): Bitmap? =
         withContext(Dispatchers.IO) {
             val uriString = mediaFile.uri.toString()
             cache.get(uriString)?.let { return@withContext it }
+            if (uriString in failedUris) return@withContext null
 
             val bitmap: Bitmap? = try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -97,7 +103,10 @@ private object VideoThumbnailLoader {
             }
 
             if (bitmap != null) {
+                failedUris.remove(uriString)
                 cache.put(uriString, bitmap)
+            } else {
+                failedUris.add(uriString)
             }
             bitmap
         }
@@ -111,6 +120,11 @@ private object VideoMetadataLoader {
     private val EMPTY = VideoResolution(0, 0)
     private val cache = LruCache<String, VideoResolution>(512)
 
+    fun getMediaStoreResolution(mediaFile: MediaFile): VideoResolution? {
+        if (mediaFile.width <= 0 || mediaFile.height <= 0) return null
+        return orientResolution(mediaFile.width, mediaFile.height, mediaFile.orientation)
+    }
+
     fun getCached(mediaFile: MediaFile): VideoResolution? = cache.get(mediaFile.uri.toString())
 
     suspend fun loadResolution(context: Context, mediaFile: MediaFile): VideoResolution =
@@ -118,55 +132,11 @@ private object VideoMetadataLoader {
             val uriString = mediaFile.uri.toString()
             cache.get(uriString)?.let { return@withContext it }
 
-            val resolved = queryMediaStoreResolution(context, mediaFile)
-                ?: extractRetrieverResolution(context, mediaFile)
-                ?: EMPTY
+            val resolved = extractRetrieverResolution(context, mediaFile) ?: EMPTY
 
             cache.put(uriString, resolved)
             resolved
         }
-
-    private fun queryMediaStoreResolution(
-        context: Context,
-        mediaFile: MediaFile,
-    ): VideoResolution? {
-        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            arrayOf(
-                MediaStore.Video.Media.WIDTH,
-                MediaStore.Video.Media.HEIGHT,
-                MediaStore.Video.Media.ORIENTATION,
-            )
-        } else {
-            arrayOf(
-                MediaStore.Video.Media.WIDTH,
-                MediaStore.Video.Media.HEIGHT,
-            )
-        }
-
-        return try {
-            context.contentResolver.query(mediaFile.uri, projection, null, null, null)?.use { cursor ->
-                if (!cursor.moveToFirst()) return@use null
-                val widthCol = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
-                val heightCol = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
-                val width = if (widthCol >= 0 && !cursor.isNull(widthCol)) cursor.getInt(widthCol) else 0
-                val height = if (heightCol >= 0 && !cursor.isNull(heightCol)) cursor.getInt(heightCol) else 0
-                if (width <= 0 || height <= 0) return@use null
-
-                val orientation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val orientCol = cursor.getColumnIndex(MediaStore.Video.Media.ORIENTATION)
-                    if (orientCol >= 0 && !cursor.isNull(orientCol)) cursor.getInt(orientCol) else 0
-                } else {
-                    0
-                }
-
-                orientResolution(width, height, orientation)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        }
-    }
 
     private fun extractRetrieverResolution(
         context: Context,
@@ -296,11 +266,14 @@ fun VideoListItem(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var resolution by remember(mediaFile.id, mediaFile.uri) {
-        mutableStateOf(VideoMetadataLoader.getCached(mediaFile))
+    var resolution by remember(mediaFile.id, mediaFile.uri, mediaFile.width, mediaFile.height, mediaFile.orientation) {
+        mutableStateOf(
+            VideoMetadataLoader.getMediaStoreResolution(mediaFile)
+                ?: VideoMetadataLoader.getCached(mediaFile)
+        )
     }
 
-    LaunchedEffect(mediaFile.id, mediaFile.uri) {
+    LaunchedEffect(mediaFile.id, mediaFile.uri, mediaFile.width, mediaFile.height, mediaFile.orientation) {
         if (resolution == null) {
             resolution = VideoMetadataLoader.loadResolution(context, mediaFile)
         }
@@ -422,7 +395,7 @@ private fun VideoThumbnail(
     }
 
     LaunchedEffect(mediaFile.id, mediaFile.uri) {
-        if (thumbnail == null) {
+        if (thumbnail == null && !VideoThumbnailLoader.hasFailed(mediaFile)) {
             thumbnail = VideoThumbnailLoader.loadThumbnail(context, mediaFile)
         }
     }

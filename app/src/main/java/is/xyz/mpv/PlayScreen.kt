@@ -212,9 +212,9 @@ fun PlayScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, isSeekBarDragging, isPipMode) {
+    LaunchedEffect(controlsVisible, uiState.isPlaying, isSeekBarDragging, isPipMode) {
         viewModel.setProgressUiState(
-            controlsVisible = controlsVisible,
+            controlsVisible = controlsVisible && uiState.isPlaying == true,
             isSeekBarDragging = isSeekBarDragging,
             isPipMode = isPipMode,
         )

@@ -40,13 +40,28 @@ class MediaStoreRepository(private val context: Context) {
 
     suspend fun getVideos(): List<MediaFile> = withContext(Dispatchers.IO) {
         val videos = mutableListOf<MediaFile>()
-        val projection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DISPLAY_NAME,
-            MediaStore.Video.Media.DURATION,
-            MediaStore.Video.Media.DATE_ADDED,
-            MediaStore.Video.Media.MIME_TYPE,
-        )
+        val projection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.DATE_ADDED,
+                MediaStore.Video.Media.MIME_TYPE,
+                MediaStore.Video.Media.WIDTH,
+                MediaStore.Video.Media.HEIGHT,
+                MediaStore.Video.Media.ORIENTATION,
+            )
+        } else {
+            arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.DATE_ADDED,
+                MediaStore.Video.Media.MIME_TYPE,
+                MediaStore.Video.Media.WIDTH,
+                MediaStore.Video.Media.HEIGHT,
+            )
+        }
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
         try {
@@ -62,6 +77,13 @@ class MediaStoreRepository(private val context: Context) {
                 val durationColumn = cursor.getColumnIndex(MediaStore.Video.Media.DURATION)
                 val dateAddedColumn = cursor.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
                 val mimeTypeColumn = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
+                val widthColumn = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH)
+                val heightColumn = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT)
+                val orientationColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Video.Media.ORIENTATION)
+                } else {
+                    -1
+                }
 
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idColumn)
@@ -81,6 +103,21 @@ class MediaStoreRepository(private val context: Context) {
                     } else {
                         null
                     }
+                    val width = if (widthColumn >= 0 && !cursor.isNull(widthColumn)) {
+                        cursor.getInt(widthColumn)
+                    } else {
+                        0
+                    }
+                    val height = if (heightColumn >= 0 && !cursor.isNull(heightColumn)) {
+                        cursor.getInt(heightColumn)
+                    } else {
+                        0
+                    }
+                    val orientation = if (orientationColumn >= 0 && !cursor.isNull(orientationColumn)) {
+                        cursor.getInt(orientationColumn)
+                    } else {
+                        0
+                    }
 
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
@@ -95,6 +132,9 @@ class MediaStoreRepository(private val context: Context) {
                             durationMs = durationMs,
                             dateAdded = dateAdded,
                             mimeType = mimeType,
+                            width = width,
+                            height = height,
+                            orientation = orientation,
                         )
                     )
                 }

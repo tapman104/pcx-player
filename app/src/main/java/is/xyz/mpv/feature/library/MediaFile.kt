@@ -9,5 +9,8 @@ data class MediaFile(
     val durationMs: Long,
     val dateAdded: Long,
     val mimeType: String? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val orientation: Int = 0,
 )
 

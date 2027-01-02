@@ -7,6 +7,7 @@ import android.content.IntentSender
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -67,6 +68,7 @@ class MediaLibraryViewModel(
     val events: Flow<MediaLibraryEvent> = _events.receiveAsFlow()
 
     private var queryJob: Job? = null
+    private var lastSuccessfulScanElapsedMs: Long? = null
     private var pendingCopyVideos: List<MediaFile> = emptyList()
     private var pendingOperation: PendingOperation? = null
 
@@ -120,6 +122,10 @@ class MediaLibraryViewModel(
     }
 
     fun onResume() {
+        val lastScan = lastSuccessfulScanElapsedMs
+        if (lastScan != null && SystemClock.elapsedRealtime() - lastScan < RESCAN_COOLDOWN_MS) {
+            return
+        }
         loadVideos()
     }
 
@@ -131,6 +137,7 @@ class MediaLibraryViewModel(
         val permission = checkPermission()
         if (permission == PermissionStatus.DENIED) {
             queryJob?.cancel()
+            lastSuccessfulScanElapsedMs = null
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -156,6 +163,7 @@ class MediaLibraryViewModel(
             val list = withContext(Dispatchers.IO) {
                 repository.getVideos()
             }
+            lastSuccessfulScanElapsedMs = SystemClock.elapsedRealtime()
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -506,6 +514,8 @@ class MediaLibraryViewModel(
         }
 
     companion object {
+        private const val RESCAN_COOLDOWN_MS = 2_000L
+
         fun factory(context: Context): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

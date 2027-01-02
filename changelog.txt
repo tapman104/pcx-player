@@ -860,23 +860,19 @@ untouched.
 - Record the is.xyz.mpv.ui split into homescreen and player
   subpackages in changelog.txt
 
-*fix(player): show lang code + English name for title-less subtitle tracks
 
-- Display "{code} - {English name}" in SubtitleTrackSheet when track
-  title is blank and Locale resolves the language code
-- Keep raw code fallback when unresolved and "Track {id}" fallback
-  when lang is blank
+  **02.01.2027
 
-## v1.0.4 Release Notes (from v1.0.3)
+  *fix: reduce idle/paused overhead and seekbar ghosting
 
-### Features
-- Added multi-select mode to the video library (long-press to select, selection border/badge, select all/deselect all), share action (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`), multi-item copy, single-item rename, and batched delete.
-- Moved the Grid/List view toggle from the HomeScreen top bar into a new View section in `LibraryFilterSheet`, persisted separately in `LibraryFilterPreferences` so Reset only affects sort, order, and duration.
-
-### Fixes
-- Show `{code} - {English name}` for title-less subtitle tracks in `SubtitleTrackSheet` when `Locale` resolves the language code (falling back to the raw code or `Track {id}`).
-
-### Changes
-- Split the `is.xyz.mpv.ui` package into `homescreen` and `player` subpackages while keeping shared utilities (`Theme`, `TimeFormatter`, `UriUtils`) in `is.xyz.mpv.ui`.
-- Simplified the player lock overlay to a single circular unlock icon button and removed the unused `SlideToUnlock.kt` component.
-- Cleaned up `PlayerViewModelTest` scope lifecycle and bounded subtitle preference waits with `withTimeout(2000)`.
+- Bump seek pending timeout (350ms -> 1500ms) to match real mpv seek
+  latency on MKV files, preventing UI from falling back to stale
+  position before the seek completes
+- Cache video width/height/orientation in MediaStore query instead of
+  per-row fallback queries in list view
+- Gate log viewer polling to lifecycle STARTED (stops while backgrounded)
+- Add 2s cooldown on MediaStore rescans triggered by ON_RESUME
+- Negatively cache failed thumbnail loads per session to avoid repeat
+  decode attempts on scroll
+- Drop progress updates to idle rate when paused, regardless of
+  controls visibility

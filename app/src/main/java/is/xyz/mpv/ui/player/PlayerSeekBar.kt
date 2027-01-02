@@ -208,4 +208,6 @@ fun PlayerSeekBar(
 }
 
 private const val SEEK_MATCH_TOLERANCE_SEC = 1.0
-private const val SEEK_PENDING_TIMEOUT_MS = 350L
+// ponytail: fixed timeout covers observed 1280x536 mediacodec MKV seeks (474–1260 ms);
+// if slower/4K exact seeks still ghost, clear on MPV_EVENT_PLAYBACK_RESTART instead of raising this.
+private const val SEEK_PENDING_TIMEOUT_MS = 1500L
